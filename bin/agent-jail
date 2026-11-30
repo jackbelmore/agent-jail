@@ -133,6 +133,7 @@ Options:
   --install NAME    install or update NAME's npm package for the jail; npm
                     and the package's install scripts run inside a jail too
   --install-all     install or update every agent agent-jail manages to latest
+  --update          same as --install-all
   --force           run in a directory that is normally refused
   --dry-run         print the sandbox command instead of running it
   --print-seccomp [ARCH]
@@ -1817,6 +1818,7 @@ while (($#)); do
         --install)    install=${2:?--install needs an agent}; shift 2 ;;
         --install=*)  install=${1#*=}; shift ;;
         --install-all) install_all=1; shift ;;
+        --update)      install_all=1; shift ;;
         --list)       list=1; shift ;;
         --check)      check=1; shift ;;
         --force)      force=1; shift ;;
