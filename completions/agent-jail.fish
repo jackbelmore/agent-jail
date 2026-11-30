@@ -1,7 +1,7 @@
 # fish completion for agent-jail. ./install.sh puts it where fish finds it:
 # ~/.config/fish/completions/agent-jail.fish
 
-set -l profiles claude codex agy qwen opencode continue crush copilot chatgpt shell
+set -l profiles claude codex agy qwen opencode continue crush copilot chatgpt ollama shell
 # Options come before the profile; after it, every word is the agent's.
 set -l before "not __fish_seen_subcommand_from $profiles"
 
@@ -15,6 +15,7 @@ complete -c agent-jail -n $before -a continue -d Continue
 complete -c agent-jail -n $before -a crush -d Crush
 complete -c agent-jail -n $before -a copilot -d 'GitHub Copilot CLI'
 complete -c agent-jail -n $before -a chatgpt -d 'ChatGPT desktop app'
+complete -c agent-jail -n $before -a ollama -d 'Ollama'
 complete -c agent-jail -n $before -a shell -d "bash with the jail's view"
 
 complete -c agent-jail -n $before -l net -x -a 'isolated none host' -d 'Network mode'
