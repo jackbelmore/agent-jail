@@ -130,6 +130,7 @@ Options:
   --check           check that everything agent-jail needs is installed
   --install NAME    install or update NAME's npm package for the jail; npm
                     and the package's install scripts run inside a jail too
+  --install-all     install or update every agent agent-jail manages to latest
   --force           run in a directory that is normally refused
   --dry-run         print the sandbox command instead of running it
   --print-seccomp [ARCH]
@@ -1737,7 +1738,7 @@ if [[ -e $user_config ]]; then
     set -- "${config_args[@]}" "$@"
 fi
 
-net=isolated git_mode=protect force=0 dry_run=0 inspect=0 list=0 check=0 install=
+net=isolated git_mode=protect force=0 dry_run=0 inspect=0 list=0 check=0 install= install_all=0
 host_ports=() jail_ports=() allow_hosts=() extra_ro=() extra_bins=() hide_default=1 hide_patterns=() show_patterns=()
 memory=$MEMORY_DEFAULT tasks=$TASKS_DEFAULT limits_asked=0 seccomp=on gpu=on gpu_asked=0 wayland=0 blend=0
 while (($#)); do
@@ -1776,6 +1777,7 @@ while (($#)); do
         --tasks=*)    tasks=${1#*=}; limits_asked=1; shift ;;
         --install)    install=${2:?--install needs an agent}; shift 2 ;;
         --install=*)  install=${1#*=}; shift ;;
+        --install-all) install_all=1; shift ;;
         --list)       list=1; shift ;;
         --check)      check=1; shift ;;
         --force)      force=1; shift ;;
@@ -1852,6 +1854,19 @@ if [[ -n $install ]]; then
     setup_limits
     setup_seccomp
     install_agent "$install"
+    exit 0
+fi
+
+if ((install_all)); then
+    setup_limits
+    setup_seccomp
+    for line in "${AGENTS[@]}"; do
+        name=${line%%|*}
+        agent_info "$name"
+        [[ -n $a_pkg ]] || continue                # not npm-installable
+        [[ -e $tools_dir/$name/bin/$a_cmd ]] || continue  # not installed by agent-jail
+        ( install_agent "$name" ) || warn "skipping $a_title: install failed"
+    done
     exit 0
 fi
 
