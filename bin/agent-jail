@@ -85,7 +85,7 @@ private state, read nothing else in \$HOME, and reach the public internet but
 not localhost, the LAN or other sockets on this machine. Without PROFILE, pick
 one from a list.
 
-Profiles: ${names[*]} shell
+Profiles: ${names[*]} ollama shell
 
 Options:
   --net MODE        isolated  public internet only, via pasta (default)
@@ -497,6 +497,35 @@ profile_chatgpt() {
     # the jail. Approval prompts are a separate setting and stay as they are.
     seed .codex/config.toml 'sandbox_mode = "danger-full-access"
 check_for_update_on_startup = false'
+}
+
+# Ollama's own chat client. The model runs in the host's Ollama service, which
+# the jail reaches through a forwarded 127.0.0.1:11434. The first argument
+# filters the model list (a single match starts at once); the rest is passed to
+# `ollama run`, e.g. a prompt.
+profile_ollama() {
+    local bin picker models model
+    bin=$(resolve ollama) || die "ollama is not installed"
+    ro_paths+=("$bin")
+    models=$("$bin" list 2>/dev/null | awk 'NR > 1 { print $1 }') ||
+        die "can't list models; is the Ollama service running?"
+    [[ -n $models ]] || die "no Ollama models installed (ollama pull MODEL)"
+    if [[ ${1:-} && $'\n'$models$'\n' == *$'\n'"$1"$'\n'* ]]; then
+        model=$1                      # an exact name
+    else
+        [[ -t 0 && -t 2 ]] || die "pick a model: $prog ollama MODEL"
+        picker=$(command -v fzf || command -v sk) || die "fzf or sk is needed to pick a model"
+        model=$("$picker" --select-1 --exit-0 --query "${1:-}" --prompt "model> " <<<"$models") ||
+            die "no model chosen"
+    fi
+    cmd=("$bin" run "$model")
+    rest=("${@:2}")
+    state=(.ollama)
+    if [[ $net == isolated ]] && [[ " ${host_ports[*]} " != *" 11434 "* ]]; then
+        host_ports+=(11434)
+    elif [[ $net == allowlist ]]; then
+        die "ollama can't be used with --allow-host; it needs the host's port 11434"
+    fi
 }
 
 profile_shell() {
@@ -1030,6 +1059,8 @@ build_jail() {
         --setenv TMPDIR /tmp
         --setenv AGENT_JAIL "$profile"
     )
+    [[ -n ${EDITOR:-} ]] && b+=(--setenv EDITOR "$EDITOR")
+    [[ -n ${VISUAL:-} ]] && b+=(--setenv VISUAL "$VISUAL")
     if [[ $net == allowlist ]]; then
         for kv in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy; do
             b+=(--setenv "$kv" "http://127.0.0.1:$PROXY_PORT")
@@ -1899,7 +1930,7 @@ else
     exit 2
 fi
 declare -F "profile_$profile" >/dev/null || die "unknown profile: $profile (see --help)"
-[[ $profile == shell ]] || offer_install
+[[ $profile == shell || $profile == ollama ]] || offer_install
 
 for p in "${extra_ro[@]}"; do
     readlink -e -- "$p" >/dev/null || die "no such path for --ro: $p"
@@ -1913,9 +1944,10 @@ done
 state_dir=$state_base/$profile
 cmd=() ro_paths=() state=() imports=() env=() path=() block_hosts=() gui=0
 mkdir -p -- "$state_dir"
+rest=("$@")
 "profile_$profile" "$@"
 ((inspect)) && cmd=(/usr/bin/bash)
-cmd+=("$@")
+cmd+=("${rest[@]}")
 for p in "${extra_ro[@]}"; do ro_paths+=("$(readlink -e -- "$p")"); done
 
 git_before=$(find_git "$work")
