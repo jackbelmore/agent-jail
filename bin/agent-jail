@@ -110,7 +110,9 @@ Options:
                          system calls agents don't need (default)
                     off  no seccomp filter (debuggers work)
   --wayland         expose the Wayland socket (for clipboard paste in TUI
-                    agents); no GPU, X11 or D-Bus
+                    agents); on by default when a session exists, no GPU,
+                    X11 or D-Bus
+  --no-wayland      don't expose the Wayland socket even when a session exists
   --blend           start Blender inside the jail (Wayland + GPU) with
                     MCP auto-started on the jail's private 127.0.0.1:9876
   --gpu MODE        on   give a desktop app (chatgpt) the GPU (default), or
@@ -955,12 +957,17 @@ build_jail() {
                 die "$a_title needs a Wayland session: no socket at $wl"
             elif ((blend)); then
                 die "--blend needs a Wayland session: no socket at $wl"
-            else
+            elif ((wayland_asked)); then
                 die "--wayland needs a Wayland session: no socket at $wl"
+            else
+                # --wayland is on by default; no session → skip the socket
+                wayland=0
             fi
         fi
-        b+=(--perms 0700 --dir "$rt" --ro-bind "$wl" "$rt/wayland-0")
-        env+=(XDG_RUNTIME_DIR="$rt" WAYLAND_DISPLAY=wayland-0 XDG_SESSION_TYPE=wayland)
+        if ((wayland)); then
+            b+=(--perms 0700 --dir "$rt" --ro-bind "$wl" "$rt/wayland-0")
+            env+=(XDG_RUNTIME_DIR="$rt" WAYLAND_DISPLAY=wayland-0 XDG_SESSION_TYPE=wayland)
+        fi
         if ((gui)); then
             for kv in XCURSOR_THEME XCURSOR_SIZE; do
                 [[ -z ${!kv:-} ]] || env+=("$kv=${!kv}")
@@ -1740,7 +1747,7 @@ fi
 
 net=isolated git_mode=protect force=0 dry_run=0 inspect=0 list=0 check=0 install= install_all=0
 host_ports=() jail_ports=() allow_hosts=() extra_ro=() extra_bins=() hide_default=1 hide_patterns=() show_patterns=()
-memory=$MEMORY_DEFAULT tasks=$TASKS_DEFAULT limits_asked=0 seccomp=on gpu=on gpu_asked=0 wayland=0 blend=0
+memory=$MEMORY_DEFAULT tasks=$TASKS_DEFAULT limits_asked=0 seccomp=on gpu=on gpu_asked=0 wayland=1 wayland_asked=0 blend=0
 while (($#)); do
     case $1 in
         --net)        net=${2:?--net needs a mode}; shift 2 ;;
@@ -1764,7 +1771,8 @@ while (($#)); do
         --no-hide)    hide_default=0 hide_patterns=(); shift ;;
         --seccomp)    seccomp=${2:?--seccomp needs on or off}; shift 2 ;;
         --seccomp=*)  seccomp=${1#*=}; shift ;;
-        --wayland)    wayland=1; shift ;;
+        --wayland)    wayland=1 wayland_asked=1; shift ;;
+        --no-wayland) wayland=0; shift ;;
         --blend)      blend=1; shift ;;
         --gpu)        gpu=${2:?--gpu needs on or off}; gpu_asked=1; shift 2 ;;
         --gpu=*)      gpu=${1#*=}; gpu_asked=1; shift ;;
