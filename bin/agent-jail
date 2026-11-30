@@ -282,6 +282,16 @@ agent_info() {
     return 1
 }
 
+# The installed version of agent NAME, read from its package.json, or nothing.
+agent_version() {
+    agent_info "$1" || return 1
+    local pkg=$tools_dir/$1/lib/node_modules/$a_pkg/package.json
+    if [[ -f $pkg && ! -L $pkg ]]; then
+        head -c 65536 -- "$pkg" | grep -om1 '"version": *"[^"]*"' |
+            cut -d'"' -f4 || true
+    fi
+}
+
 # The real file of agent NAME's command: agent-jail's own install, then PATH.
 find_agent() {
     agent_info "$1" || return 1
@@ -1265,7 +1275,8 @@ agent_rows() {
         agent_info "$name"
         i=$((i + 1))
         if [[ -e $tools_dir/$name/bin/$a_cmd ]]; then
-            rows+=("$i|$a_title|installed|$(tilde "$tools_dir/$name")")
+            v=$(agent_version "$name")
+            rows+=("$i|$a_title|installed|$(tilde "$tools_dir/$name")${v:+ $v}")
         elif p=$(command -v -- "$a_cmd" 2>/dev/null); then
             rows+=("$i|$a_title|installed|$(tilde "$p")")
         else
