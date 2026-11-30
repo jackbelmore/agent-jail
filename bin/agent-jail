@@ -974,6 +974,9 @@ build_jail() {
         for p in /dev/nvidia[0-9]* /dev/nvidiactl /dev/nvidia-modeset /dev/nvidia-uvm /dev/nvidia-uvm-tools; do
             [[ -e $p ]] && b+=(--dev-bind "$p" "$p")
         done
+        # NVML probes the monitoring capability during initialization.
+        p=/dev/nvidia-caps/nvidia-cap2
+        [[ -c $p ]] && b+=(--dev-bind "$p" "$p")
         for p in /sys/dev/char /sys/devices /sys/class/drm /etc/glvnd /etc/vulkan; do
             [[ -e $p ]] && b+=(--ro-bind "$p" "$p")
         done

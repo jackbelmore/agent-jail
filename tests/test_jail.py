@@ -12,6 +12,7 @@ import subprocess
 import termios
 import time
 import uuid
+from pathlib import Path
 
 import pytest
 from conftest import JAIL, needs_node, needs_pasta, needs_systemd
@@ -1015,20 +1016,34 @@ def test_jail_port_validation_and_project_file_ignored(jail):
     assert "-t none" in dry.stdout
 
 
-def test_gpu_on_explicit_exposes_dri_without_chatgpt(jail):
+def test_gpu_on_explicit_exposes_gpu_devices_without_chatgpt(jail):
+    monitor = Path("/dev/nvidia-caps/nvidia-cap2")
     plain_dry = jail.run("--dry-run", "shell")
+    assert plain_dry.returncode == 0, plain_dry.stderr
     assert "/dev/dri" not in plain_dry.stdout
-    wl_dry = jail.run("--dry-run", "--wayland", "shell")
-    assert "/dev/dri" not in wl_dry.stdout
+    assert str(monitor) not in plain_dry.stdout
+
+    _, srv = fake_wayland_socket(jail)
+    with srv:
+        wl_dry = jail.run("--dry-run", "--wayland", "shell")
+        assert wl_dry.returncode == 0, wl_dry.stderr
+        assert "/dev/dri" not in wl_dry.stdout
+        assert str(monitor) not in wl_dry.stdout
 
     gpu_dry = jail.run("--dry-run", "--gpu", "on", "shell")
     assert gpu_dry.returncode == 0, gpu_dry.stderr
-    assert ("--dev-bind /dev/dri /dev/dri" in gpu_dry.stdout) == os.path.exists("/dev/dri")
+    dri_exists = os.path.exists("/dev/dri")
+    assert ("--dev-bind /dev/dri /dev/dri" in gpu_dry.stdout) == dri_exists
+    assert (f"--dev-bind {monitor} {monitor}" in gpu_dry.stdout) == (
+        dri_exists and monitor.is_char_device()
+    )
 
     (jail.work / ".agent-jail").write_text("gpu = off\n")
     off_dry = jail.run("--dry-run", "--gpu", "on", "shell")
+    assert off_dry.returncode == 0, off_dry.stderr
     assert "makes the jail stricter: gpu off" in off_dry.stderr
     assert "/dev/dri" not in off_dry.stdout
+    assert str(monitor) not in off_dry.stdout
 
 
 def test_bin_exposes_executable_on_path_and_is_ignored_in_project_file(jail):
