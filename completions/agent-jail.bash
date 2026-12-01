@@ -28,7 +28,7 @@ _agent_jail() {
     esac
     if [[ $cur == -* ]]; then
         mapfile -t COMPREPLY < <(compgen -W "--net --allow-host --host-port --jail-port --git --ro --bin --hide --show
-            --no-hide --seccomp --wayland --blend --gpu --memory --tasks --shell --list --check --install --force --dry-run --help --version" \
+            --no-hide --seccomp --wayland --blend --gpu --memory --tasks --shell --github-auth --list --check --install --force --dry-run --help --version" \
             -- "$cur")
     else
         mapfile -t COMPREPLY < <(compgen -W "$agents shell" -- "$cur")

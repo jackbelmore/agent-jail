@@ -23,6 +23,7 @@ complete -c agent-jail -n $before -l allow-host -x -d 'Reach only this host, ove
 complete -c agent-jail -n $before -l host-port -x -d 'Forward 127.0.0.1:PORT to the host'
 complete -c agent-jail -n $before -l jail-port -x -d 'Forward host 127.0.0.1:PORT into the jail'
 complete -c agent-jail -n $before -l git -x -a 'protect ro off' -d 'Git protection'
+complete -c agent-jail -n $before -l github-auth -d 'Pass GH_TOKEN for GitHub HTTPS Git access in shell or codex'
 complete -c agent-jail -n $before -l ro -r -F -d 'Also expose a path read-only'
 complete -c agent-jail -n $before -l bin -r -F -d 'Expose an executable read-only on PATH'
 complete -c agent-jail -n $before -l hide -x -d 'Also hide project files named like this'

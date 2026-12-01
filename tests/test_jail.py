@@ -94,6 +94,40 @@ def test_environment_is_cleared(jail):
     assert "AGENT_JAIL=shell" in r.stdout
 
 
+@pytest.mark.parametrize("profile", ["shell", "codex"])
+def test_github_auth_is_opt_in(jail, profile):
+    token = "github-auth-test-canary"
+    jail.env["GH_TOKEN"] = token
+    jail.env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/run/user/test/bus"
+    jail.env.pop("XDG_RUNTIME_DIR")
+    if profile == "codex":
+        jail.fake_npm_tool("@openai/codex", "codex")
+    private_env = ["--no-wayland", "--shell", profile, "-c",
+                   'test -z "${GH_TOKEN+x}${DBUS_SESSION_BUS_ADDRESS+x}${GIT_CONFIG_COUNT+x}"']
+    r = jail.run(*private_env)
+    assert r.returncode == 0, r.stderr
+
+    if not os.access("/usr/bin/gh", os.X_OK):
+        pytest.skip("GitHub authentication needs /usr/bin/gh")
+    dry = jail.run("--dry-run", "--github-auth", *private_env)
+    assert dry.returncode == 0, dry.stderr
+    assert "--args 4" in dry.stdout
+    assert token not in dry.stdout + dry.stderr
+    r = jail.run("--github-auth", "--no-wayland", "--shell", profile, "-c", r"""
+        set -eu
+        test -z "${DBUS_SESSION_BUS_ADDRESS+x}${XDG_RUNTIME_DIR+x}"
+        result=$(printf 'protocol=https\nhost=github.com\n\n' |
+            GIT_TERMINAL_PROMPT=0 git credential fill)
+        printf '%s\n' "$result" | grep -Fxq "password=$GH_TOKEN"
+        if printf 'protocol=https\nhost=example.com\n\n' |
+            GIT_TERMINAL_PROMPT=0 git credential fill >/dev/null 2>&1; then
+            exit 1
+        fi
+    """)
+    assert r.returncode == 0, r.stderr
+    assert token not in r.stdout + r.stderr
+
+
 def test_session_bus_and_runtime_dir_are_hidden(jail):
     # D-Bus, Wayland and PipeWire sockets live under /run/user/$UID.
     r = jail.sh("ls /run 2>&1; echo done")
@@ -698,7 +732,7 @@ def test_wayland_config_allowed_for_user_and_ignored_in_project_file(jail):
 
         (jail.home / ".config" / "agent-jail" / "config").unlink()
         (jail.work / ".agent-jail").write_text("wayland\n")
-        r = jail.run("--dry-run", "shell")
+        r = jail.run("--no-wayland", "--dry-run", "shell")
         assert r.returncode == 0, r.stderr
         assert "ignoring 'wayland' in .agent-jail" in r.stderr
         assert "wayland-0" not in r.stdout
@@ -1018,10 +1052,12 @@ def test_jail_port_validation_and_project_file_ignored(jail):
 
 def test_gpu_on_explicit_exposes_gpu_devices_without_chatgpt(jail):
     monitor = Path("/dev/nvidia-caps/nvidia-cap2")
+    initstate = Path("/sys/module/nvidia/initstate")
     plain_dry = jail.run("--dry-run", "shell")
     assert plain_dry.returncode == 0, plain_dry.stderr
     assert "/dev/dri" not in plain_dry.stdout
     assert str(monitor) not in plain_dry.stdout
+    assert str(initstate) not in plain_dry.stdout
 
     _, srv = fake_wayland_socket(jail)
     with srv:
@@ -1037,6 +1073,9 @@ def test_gpu_on_explicit_exposes_gpu_devices_without_chatgpt(jail):
     assert (f"--dev-bind {monitor} {monitor}" in gpu_dry.stdout) == (
         dri_exists and monitor.is_char_device()
     )
+    assert (f"--ro-bind {initstate} {initstate}" in gpu_dry.stdout) == (
+        dri_exists and initstate.is_file()
+    )
 
     (jail.work / ".agent-jail").write_text("gpu = off\n")
     off_dry = jail.run("--dry-run", "--gpu", "on", "shell")
@@ -1044,6 +1083,7 @@ def test_gpu_on_explicit_exposes_gpu_devices_without_chatgpt(jail):
     assert "makes the jail stricter: gpu off" in off_dry.stderr
     assert "/dev/dri" not in off_dry.stdout
     assert str(monitor) not in off_dry.stdout
+    assert str(initstate) not in off_dry.stdout
 
 
 def test_bin_exposes_executable_on_path_and_is_ignored_in_project_file(jail):

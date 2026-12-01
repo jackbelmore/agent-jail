@@ -103,6 +103,8 @@ Options:
   --git MODE        protect   .git/hooks and .git/config read-only (default)
                     ro        all of .git read-only (no commits inside)
                     off       no extra git protection
+  --github-auth     pass GH_TOKEN and configure the GitHub HTTPS helper
+                    for a shell or codex run (command line only)
   --ro PATH         also expose PATH read-only (repeatable)
   --bin PATH        expose an executable read-only and put it on PATH
                     (repeatable; symlinks keep their basename)
@@ -1025,6 +1027,12 @@ build_jail() {
         # NVML probes the monitoring capability during initialization.
         p=/dev/nvidia-caps/nvidia-cap2
         [[ -c $p ]] && b+=(--dev-bind "$p" "$p")
+        # NVML also reads /proc/driver/nvidia (driver version, GPU enumeration);
+        # a clean --proc /proc hides it, so expose it read-only.
+        [[ -e /proc/driver/nvidia ]] && b+=(--ro-bind /proc/driver/nvidia /proc/driver/nvidia)
+        # NVML checks the kernel module's initstate before querying the GPU.
+        p=/sys/module/nvidia/initstate
+        [[ -f $p ]] && b+=(--ro-bind "$p" "$p")
         for p in /sys/dev/char /sys/devices /sys/class/drm /etc/glvnd /etc/vulkan; do
             [[ -e $p ]] && b+=(--ro-bind "$p" "$p")
         done
@@ -1080,6 +1088,14 @@ build_jail() {
             --setenv NODE_USE_ENV_PROXY 1)
     fi
     for kv in "${env[@]}"; do b+=(--setenv "${kv%%=*}" "${kv#*=}"); done
+    if ((github_auth)); then
+        b+=(--args 4
+            --setenv GIT_CONFIG_COUNT 2
+            --setenv GIT_CONFIG_KEY_0 credential.https://github.com.helper
+            --setenv GIT_CONFIG_VALUE_0 ''
+            --setenv GIT_CONFIG_KEY_1 credential.https://github.com.helper
+            --setenv GIT_CONFIG_VALUE_1 '!/usr/bin/gh auth git-credential')
+    fi
     [[ $net == isolated || $net == host ]] && b+=(--share-net)
     # TIOCSTI lets a process push keystrokes into its terminal, which the shell
     # would run after the jail exits. Kernels since 6.2 can turn it off, and the
@@ -1145,6 +1161,16 @@ if not getattr(getattr(bpy.types, "blendermcp_server", None), "running", False):
         run=(/usr/bin/sh -c 'f=$1 && shift && exec "$@" 3<"$f"' agent-jail-seccomp
              "$tmp/seccomp.bpf" "${run[@]}")
     fi
+    if ((github_auth)); then
+        # Open the pipe after pasta starts, like the seccomp FD. Keep the token
+        # out of argv and off disk, and remove it from bwrap's host environment.
+        # shellcheck disable=SC2016  # the variables are for the inner bash
+        run=(/usr/bin/bash -p -c '
+            declare +x token="${GH_TOKEN:?GH_TOKEN is required}"
+            unset GH_TOKEN
+            exec "$@" 4< <(printf "%s\0" --setenv GH_TOKEN "$token")
+        ' agent-jail-github "${run[@]}")
+    fi
 
     if [[ $net == isolated ]]; then
         pasta=$(find_tool pasta) || die "--net isolated needs pasta (passt package); or choose --net none"
@@ -1209,7 +1235,8 @@ install_agent() {
     agent_info "$1" || die "$1 is not an installable agent (see --list)"
     [[ $a_pkg ]] || die "$(not_npm)"
     [[ $net != none ]] || die "installing needs the network; leave out --net none"
-    local dest=$tools_dir/$1 new=$tools_dir/.$1.new npm version wayland=0 blend=0 gpu_asked=0 jail_ports=() host_ports=() extra_bins=()
+    local dest=$tools_dir/$1 new=$tools_dir/.$1.new npm version
+    local wayland=0 blend=0 gpu_asked=0 github_auth=0 jail_ports=() host_ports=() extra_bins=()
     npm=$(resolve npm) || die "npm is not installed (needed to install $a_title)"
 
     cmd=() ro_paths=() state=() imports=() env=() path=() block_hosts=() hidden=() gui=0
@@ -1788,7 +1815,7 @@ if [[ -e $user_config ]]; then
     set -- "${config_args[@]}" "$@"
 fi
 
-net=isolated git_mode=protect force=0 dry_run=0 inspect=0 list=0 check=0 install= install_all=0
+net=isolated git_mode=protect github_auth=0 force=0 dry_run=0 inspect=0 list=0 check=0 install='' install_all=0
 host_ports=() jail_ports=() allow_hosts=() extra_ro=() extra_bins=() hide_default=1 hide_patterns=() show_patterns=()
 memory=$MEMORY_DEFAULT tasks=$TASKS_DEFAULT limits_asked=0 seccomp=on gpu=on gpu_asked=0 wayland=1 wayland_asked=0 blend=0
 while (($#)); do
@@ -1803,6 +1830,7 @@ while (($#)); do
         --jail-port=*) jail_ports+=("${1#*=}"); shift ;;
         --git)        git_mode=${2:?--git needs a mode}; shift 2 ;;
         --git=*)      git_mode=${1#*=}; shift ;;
+        --github-auth) github_auth=1; shift ;;
         --ro)         extra_ro+=("${2:?--ro needs a path}"); shift 2 ;;
         --ro=*)       extra_ro+=("${1#*=}"); shift ;;
         --bin)        extra_bins+=("${2:?--bin needs a path}"); shift 2 ;;
@@ -1847,6 +1875,13 @@ case $net in isolated|none|host) ;; *) die "--net must be isolated, none or host
 case $git_mode in protect|ro|off) ;; *) die "--git must be protect, ro or off" ;; esac
 case $seccomp in on|off) ;; *) die "--seccomp must be on or off" ;; esac
 case $gpu in on|off) ;; *) die "--gpu must be on or off" ;; esac
+if ((github_auth)); then
+    if [[ -n $install ]] || ((install_all || check || list)); then
+        die "--github-auth is for a shell or codex run"
+    fi
+    [[ -n ${GH_TOKEN:-} ]] || die "--github-auth needs GH_TOKEN in the host environment"
+    [[ -x /usr/bin/gh ]] || die "--github-auth needs /usr/bin/gh installed on the host"
+fi
 for p in "${host_ports[@]}" "${jail_ports[@]}"; do
     if ! [[ $p =~ ^[0-9]+$ ]] || ((p < 1 || p > 65535)); then die "bad port: $p"; fi
 done
@@ -1943,6 +1978,9 @@ else
     exit 2
 fi
 declare -F "profile_$profile" >/dev/null || die "unknown profile: $profile (see --help)"
+if ((github_auth)) && [[ $profile != shell && $profile != codex ]]; then
+    die "--github-auth is supported by the shell and codex profiles"
+fi
 [[ $profile == shell || $profile == ollama ]] || offer_install
 
 for p in "${extra_ro[@]}"; do

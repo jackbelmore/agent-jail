@@ -17,7 +17,7 @@
 - **Secrets in your project:** `.env` files, private keys, and similar files are hidden so the agent can't read them.
 - **Your local network:** the agent can reach the public internet, but not your router, local devices, or apps running on your computer.
 - **Traps for later:** git hooks, git config, and your real agent settings can't be changed, and you're warned if it edits project configs that run commands on your machine.
-- **Shell keys & runaway processes:** API keys in your shell aren't passed in, and memory and process limits stop a runaway agent from freezing your PC.
+- **Shell keys & runaway processes:** API keys in your shell stay outside by default, and memory and process limits stop a runaway agent from freezing your PC.
 
 ## Quick start
 

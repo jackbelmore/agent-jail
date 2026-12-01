@@ -264,6 +264,26 @@ sequenceDiagram
 | System calls | a seccomp filter refuses terminal injection (`TIOCSTI`), `ptrace`, the kernel keyring, `io_uring`, `bpf` and others agents don't need ([SECCOMP.md](SECCOMP.md)) |
 | Memory and processes | at most half the RAM and 4096 processes and threads, through a systemd scope (`--memory`, `--tasks`) |
 
+### NVIDIA GPU checks
+
+From the host project directory, start a fresh GPU-enabled jail to check the
+same telemetry a GPU gate uses:
+
+```sh
+agent-jail --gpu on shell -c 'nvidia-smi --query-gpu=driver_version,utilization.gpu,memory.used,memory.total --format=csv,noheader'
+```
+
+On NVIDIA driver 620.73.04, NVML checks `/sys/module/nvidia/initstate`.
+Hiding that file can make `nvidia-smi` exit 17 even when the GPU device nodes
+are accessible. With GPU access enabled, the launcher exposes the file
+read-only when present. Restart an existing jail to pick up the mount.
+
+If the query still fails, run the same `nvidia-smi` command on the host.
+If only the jailed query fails, use the project's GPU gate on the host for
+preflight. For jobs that require a GPU reservation, use the gate's command
+mode, if available, to hold the reservation for the entire jailed command.
+Headless jobs can use the project's headless lane inside the jail.
+
 ### Secret files in the project
 
 Before the agent starts, `agent-jail` looks through the project for files whose
@@ -417,6 +437,7 @@ agent-jail [options] [PROFILE [ARGS...]]
   --host-port PORT           expose 127.0.0.1:PORT from the host (repeatable)
   --jail-port PORT           expose 127.0.0.1:PORT from the jail to the host (repeatable)
   --git protect|ro|off       git protection (default protect)
+  --github-auth              pass GH_TOKEN for GitHub HTTPS Git access in shell or codex
   --ro PATH                  expose an extra path read-only
   --bin PATH                 expose an executable read-only and put it on PATH
   --hide PATTERN             also hide project files named like PATTERN
@@ -436,6 +457,23 @@ agent-jail [options] [PROFILE [ARGS...]]
 Options go before the profile, and also apply to the picker: `agent-jail --net
 none` lists the agents and runs the one you choose without a network. ARGS go to
 the agent, so `agent-jail codex exec "fix the tests"` works as you'd expect.
+
+### GitHub HTTPS authentication
+
+With `/usr/bin/gh` installed on the host and `GH_TOKEN` already exported, opt
+in from a trusted project's directory:
+
+```sh
+agent-jail --github-auth shell -c 'GIT_TERMINAL_PROMPT=0 git ls-remote origin HEAD'
+agent-jail --github-auth codex
+```
+
+The flag configures Git's credential helper for `https://github.com` for that
+run. It is available on the command line only. The host's Git configuration
+and desktop keyring stay outside the jail. Every process inside the opted-in
+jail can read the token. For fetching, use a fine-grained token with read
+access to the target repository and keep the opt-in limited to runs that
+need it.
 
 ### Config files
 
