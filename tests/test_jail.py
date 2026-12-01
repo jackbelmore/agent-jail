@@ -698,7 +698,8 @@ def test_wayland_flag_exposes_only_wayland_socket(jail):
         connect_wl = (
             "import os, socket; "
             "s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); "
-            "s.connect(os.path.join(os.environ['XDG_RUNTIME_DIR'], os.environ['WAYLAND_DISPLAY'])); "
+            "p = os.path.join(os.environ['XDG_RUNTIME_DIR'], os.environ['WAYLAND_DISPLAY']); "
+            "s.connect(p); "
             "print('CONNECTED')"
         )
         r = jail.sh(
