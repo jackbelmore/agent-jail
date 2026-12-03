@@ -25,7 +25,7 @@ readonly HIDE_DEFAULT=(.env '.env.*' '*.pem' '*.key' '*.p12' '*.pfx' '*.jks' '*.
 readonly SHOW_DEFAULT=('*.example' '*.sample' '*.template' '*.dist')
 # Default --memory and --tasks: room for an agent and a big build, but not for
 # a runaway process to take the whole machine.
-readonly MEMORY_DEFAULT=off TASKS_DEFAULT=4096
+readonly MEMORY_DEFAULT=80% TASKS_DEFAULT=4096
 
 # System calls the seccomp filter refuses: name|x86_64 number|generic (aarch64)
 # number|errno. Why each one, and how the filter is built: docs/SECCOMP.md.
@@ -556,7 +556,12 @@ use_limits() {
     if [[ $memory != off ]]; then
         # Without MemorySwapMax a runaway would page the machine to a halt
         # instead of being stopped at the limit.
+        local mem_high=''
+        if [[ $memory =~ ^([0-9]+)%$ ]] && ((BASH_REMATCH[1] > 10)); then
+            mem_high="$((BASH_REMATCH[1] - 10))%"
+        fi
         limit_props+=(-p "MemoryMax=$memory" -p MemorySwapMax=0)
+        [[ -n $mem_high ]] && limit_props+=(-p "MemoryHigh=$mem_high")
         probe+=" && test -e \"\$d/memory.max\""
     fi
     if [[ $tasks != off ]]; then
@@ -1237,6 +1242,11 @@ run_jail() {
     trap ':' INT
     "${run[@]}" || status=$?
     trap - INT
+    if ((status == 137)); then
+        printf 'agent-jail: process killed by SIGKILL (exit 137 — likely OOM)\n' >&2
+    elif ((status > 128)); then
+        printf 'agent-jail: process exited on signal %d (exit %d)\n' "$((status - 128))" "$status" >&2
+    fi
     return "$status"
 }
 
