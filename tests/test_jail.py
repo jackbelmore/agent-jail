@@ -260,7 +260,7 @@ def test_limits_are_on_by_default(jail):
     jail.with_user_session()
     r = jail.run("--dry-run", "shell", net="none")
     assert r.stdout.startswith("systemd-run --user --scope")
-    assert "MemoryMax=50%" in r.stdout and "TasksMax=4096" in r.stdout
+    assert "MemoryMax=" not in r.stdout and "TasksMax=4096" in r.stdout
     assert "OOMPolicy=continue" in r.stdout
 
     r = jail.run("--dry-run", "--memory", "off", "--tasks", "off", "shell", net="none")

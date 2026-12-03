@@ -25,7 +25,7 @@ readonly HIDE_DEFAULT=(.env '.env.*' '*.pem' '*.key' '*.p12' '*.pfx' '*.jks' '*.
 readonly SHOW_DEFAULT=('*.example' '*.sample' '*.template' '*.dist')
 # Default --memory and --tasks: room for an agent and a big build, but not for
 # a runaway process to take the whole machine.
-readonly MEMORY_DEFAULT=50% TASKS_DEFAULT=4096
+readonly MEMORY_DEFAULT=off TASKS_DEFAULT=4096
 
 # System calls the seccomp filter refuses: name|x86_64 number|generic (aarch64)
 # number|errno. Why each one, and how the filter is built: docs/SECCOMP.md.
