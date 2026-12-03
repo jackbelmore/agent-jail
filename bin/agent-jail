@@ -994,6 +994,18 @@ build_jail() {
         local rt=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} wl=${WAYLAND_DISPLAY:-wayland-0}
         [[ $wl == /* ]] || wl=$rt/$wl
         if [[ ! -S $wl ]]; then
+            # Fall back only when the runtime directory identifies one compositor.
+            local candidate
+            local -a matches=()
+            for candidate in "$rt"/wayland-*; do
+                [[ -S $candidate && ${candidate##*/} =~ ^wayland-[0-9]+$ ]] || continue
+                matches+=("$candidate")
+            done
+            if ((${#matches[@]} == 1)); then
+                wl=${matches[0]}
+            fi
+        fi
+        if [[ ! -S $wl ]]; then
             if ((gui)); then
                 die "$a_title needs a Wayland session: no socket at $wl"
             elif ((blend)); then

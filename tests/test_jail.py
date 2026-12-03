@@ -693,6 +693,36 @@ def fake_wayland_socket(jail):
     return sock, srv
 
 
+@pytest.mark.parametrize("display", [None, "wayland-missing"])
+def test_wayland_falls_back_to_single_numbered_socket(jail, display):
+    sock, srv = fake_wayland_socket(jail)
+    with srv, socket.socket(socket.AF_UNIX) as other:
+        other.bind(str(sock.with_name("wayland-custom")))
+        if display is None:
+            del jail.env["WAYLAND_DISPLAY"]
+        else:
+            jail.env["WAYLAND_DISPLAY"] = display
+        dry = jail.run("--dry-run", "--wayland", "shell")
+        assert dry.returncode == 0, dry.stderr
+        assert f"--ro-bind {sock} {sock.with_name('wayland-0')}" in dry.stdout
+        disabled = jail.run("--dry-run", "--no-wayland", "shell")
+        assert disabled.returncode == 0, disabled.stderr
+        assert "WAYLAND_DISPLAY" not in disabled.stdout
+
+
+def test_wayland_requires_configured_socket_when_multiple_exist(jail):
+    sock, srv = fake_wayland_socket(jail)
+    with srv, socket.socket(socket.AF_UNIX) as other:
+        other.bind(str(sock.with_name("wayland-1")))
+        dry = jail.run("--dry-run", "--wayland", "shell")
+        assert dry.returncode == 0, dry.stderr
+        assert f"--ro-bind {sock} {sock.with_name('wayland-0')}" in dry.stdout
+        del jail.env["WAYLAND_DISPLAY"]
+        ambiguous = jail.run("--dry-run", "--wayland", "shell")
+        assert ambiguous.returncode != 0
+        assert "--wayland needs a Wayland session" in ambiguous.stderr
+
+
 def test_wayland_flag_exposes_only_wayland_socket(jail):
     sock, srv = fake_wayland_socket(jail)
     jail.env["DISPLAY"] = ":0"
