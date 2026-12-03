@@ -637,6 +637,19 @@ def test_chatgpt_app_sees_wayland_but_not_your_session(jail):
     assert "id_canary" not in r.stdout
 
 
+def test_ro_executable_symlink_is_bound_and_put_on_path(jail):
+    opt = jail.home / ".local/opt/godot/Godot_v4.8"
+    opt.parent.mkdir(parents=True)
+    opt.write_text("#!/bin/sh\necho fake-godot-4.8\n")
+    opt.chmod(0o755)
+    link = jail.home / ".local/bin/godot"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(opt)
+    r = jail.sh("which godot && godot", "--ro", "~/.local/bin/godot")
+    assert r.returncode == 0, r.stderr
+    assert f"{link}\nfake-godot-4.8\n" == r.stdout
+
+
 def test_gpu_off_leaves_the_app_without_dri(jail):
     app, sock, srv = fake_chatgpt_app(jail)
     with srv:

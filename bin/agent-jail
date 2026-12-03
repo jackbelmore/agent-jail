@@ -117,8 +117,7 @@ Options:
   --no-wayland      don't expose the Wayland socket even when a session exists
   --blend           start Blender inside the jail (Wayland + GPU) with
                     MCP auto-started on the jail's private 127.0.0.1:9876
-  --gpu MODE        on   give a desktop app (chatgpt) the GPU (default), or
-                         enable GPU access for any profile when passed explicitly
+  --gpu MODE        on   give the jail the GPU (/dev/dri) (default)
                     off  software rendering only: no /dev/dri
   --memory SIZE     memory the jail may use: bytes with K, M, G or T, a
                     percentage of RAM, or off (default $MEMORY_DEFAULT)
@@ -888,7 +887,7 @@ build_jail() {
         --ro-bind "$tmp/hosts" /etc/hosts
     )
     for f in passwd group nsswitch.conf localtime ld.so.cache pki ssl ca-certificates \
-             crypto-policies alternatives; do
+             crypto-policies alternatives fonts; do
         b+=(--ro-bind-try "/etc/$f" "/etc/$f")
     done
     case $net in
@@ -904,7 +903,7 @@ build_jail() {
     # Cap each tmpfs below the cgroup memory limit so large writes to $HOME,
     # /tmp or /dev/shm fail with ENOSPC instead of hitting MemoryMax and
     # OOM-killing the agent.
-    local mem_bytes shm_sz=$((512 << 20)) tmp_sz=$((2 << 30)) home_sz=$((512 << 20))
+    local mem_bytes shm_sz=$((512 << 20)) tmp_sz=$((2 << 30)) home_sz=$((2 << 30))
     if [[ $memory != off ]]; then
         mem_bytes=$(amount "$memory")
         ((mem_bytes / 8 < shm_sz)) && shm_sz=$((mem_bytes / 8))
@@ -1018,8 +1017,8 @@ build_jail() {
     fi
 
     # Render nodes (plus NVIDIA device nodes when present) and graphics config.
-    # Enabled by default for desktop apps (gui=1) and --blend, or via --gpu on.
-    if ((gui || gpu_asked || blend)) && [[ $gpu == on && -e /dev/dri ]]; then
+    # Enabled by default for every profile, or disabled with --gpu off.
+    if [[ $gpu == on && -e /dev/dri ]]; then
         b+=(--dev-bind /dev/dri /dev/dri)
         for p in /dev/nvidia[0-9]* /dev/nvidiactl /dev/nvidia-modeset /dev/nvidia-uvm /dev/nvidia-uvm-tools; do
             [[ -e $p ]] && b+=(--dev-bind "$p" "$p")
@@ -1983,8 +1982,9 @@ if ((github_auth)) && [[ $profile != shell && $profile != codex ]]; then
 fi
 [[ $profile == shell || $profile == ollama ]] || offer_install
 
-for p in "${extra_ro[@]}"; do
-    readlink -e -- "$p" >/dev/null || die "no such path for --ro: $p"
+for i in "${!extra_ro[@]}"; do
+    [[ ${extra_ro[i]} == \~/* ]] && extra_ro[i]=$HOME/${extra_ro[i]#\~/}
+    readlink -e -- "${extra_ro[i]}" >/dev/null || die "no such path for --ro: ${extra_ro[i]}"
 done
 for p in "${extra_bins[@]}"; do
     [[ -n ${p##*/} && ${p##*/} != . && ${p##*/} != .. ]] || die "--bin needs an executable file: $p"
@@ -1999,7 +1999,18 @@ rest=("$@")
 "profile_$profile" "$@"
 ((inspect)) && cmd=(/usr/bin/bash)
 cmd+=("${rest[@]}")
-for p in "${extra_ro[@]}"; do ro_paths+=("$(readlink -e -- "$p")"); done
+for p in "${extra_ro[@]}"; do
+    [[ $p == \~/* ]] && p=$HOME/${p#\~/}
+    real=$(readlink -e -- "$p")
+    ro_paths+=("$real")
+    if [[ -f $real && -x $real && ! -d $p ]]; then
+        p_abs=$(cd -- "$(dirname -- "$p")" && pwd -P)/${p##*/}
+        [[ $p_abs != "$real" ]] && ro_paths+=("$p_abs")
+        if [[ ${p_abs%/*} != /usr/bin && ${p_abs%/*} != /bin && " ${path[*]} " != *" ${p_abs%/*} "* ]]; then
+            path+=("${p_abs%/*}")
+        fi
+    fi
+done
 
 git_before=$(find_git "$work")
 find_secrets "$work"
