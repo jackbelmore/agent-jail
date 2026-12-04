@@ -264,6 +264,21 @@ sequenceDiagram
 | System calls | a seccomp filter refuses terminal injection (`TIOCSTI`), `ptrace`, the kernel keyring, `io_uring`, `bpf` and others agents don't need ([SECCOMP.md](SECCOMP.md)) |
 | Memory and processes | at most half the RAM and 4096 processes and threads, through a systemd scope (`--memory`, `--tasks`) |
 
+### Telling the agent it is sandboxed
+
+By default the agent isn't told it's in a jail, so if a file seems missing it may guess the wrong reason (deleted, renamed, wrong path). Pass `--agent-context` to set `AGENT_JAIL_CONTEXT` inside the jail with a short, high-level message:
+
+> You are running inside agent-jail, a sandbox. You can only read and write the current project folder; your real home directory (~/.ssh, other projects, browser profiles) is not available here, and files in the project that look like secrets are unreadable. If a file seems missing, it may be outside this folder or hidden as a secret.
+
+The message is intentionally vague about how the jail is built (bubblewrap, nftables, seccomp, mount paths) — a prompt-injected agent shouldn't get a roadmap for probing the boundary.
+
+How you make the agent actually read it depends on the agent. `AGENT_JAIL_CONTEXT` is just an environment variable; add it to your agent's system prompt or instructions, for example by referencing `$AGENT_JAIL_CONTEXT` in a CLAUDE.md, AGENTS.md, or the agent's skill/instruction settings. It is off by default; opt in per-run or in your config file:
+
+```ini
+# ~/.config/agent-jail/config
+agent-context
+```
+
 ### NVIDIA GPU checks
 
 From the host project directory, start a fresh GPU-enabled jail to check the
@@ -446,6 +461,7 @@ agent-jail [options] [PROFILE [ARGS...]]
   --seccomp on|off           the seccomp filter (default on; off lets debuggers work)
   --wayland                  expose the Wayland socket (for clipboard paste; no GPU, X11 or D-Bus)
   --blend                    start Blender inside the jail (Wayland + GPU) with MCP on 127.0.0.1:9876
+  --agent-context            set AGENT_JAIL_CONTEXT inside the jail so the agent knows it is sandboxed and can only see this folder
   --gpu on|off               GPU access: on by default for chatgpt, or opt-in for any profile
   --memory SIZE|PERCENT|off  memory limit (default 50% of RAM)
   --tasks N|off              process and thread limit (default 4096)

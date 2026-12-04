@@ -26,6 +26,11 @@ readonly SHOW_DEFAULT=('*.example' '*.sample' '*.template' '*.dist')
 # Default --memory and --tasks: room for an agent and a big build, but not for
 # a runaway process to take the whole machine.
 readonly MEMORY_DEFAULT=80% TASKS_DEFAULT=4096
+# Short, high-level message injected into the jail as AGENT_JAIL_CONTEXT when
+# --agent-context is on. It tells the agent about the sandbox without revealing
+# implementation details (bubblewrap, nftables, seccomp, mount paths) that a
+# prompt-injected agent could probe at the boundary.
+readonly AGENT_JAIL_CONTEXT_MSG='You are running inside agent-jail, a sandbox. You can only read and write the current project folder; your real home directory (~/.ssh, other projects, browser profiles) is not available here, and files in the project that look like secrets are unreadable. If a file seems missing, it may be outside this folder or hidden as a secret.'
 
 # System calls the seccomp filter refuses: name|x86_64 number|generic (aarch64)
 # number|errno. Why each one, and how the filter is built: docs/SECCOMP.md.
@@ -117,6 +122,8 @@ Options:
   --no-wayland      don't expose the Wayland socket even when a session exists
   --blend           start Blender inside the jail (Wayland + GPU) with
                     MCP auto-started on the jail's private 127.0.0.1:9876
+  --agent-context   set AGENT_JAIL_CONTEXT inside the jail so the agent
+                    knows it is sandboxed and can only see this folder
   --gpu MODE        on   give the jail the GPU (/dev/dri) (default)
                     off  software rendering only: no /dev/dri
   --memory SIZE     memory the jail may use: bytes with K, M, G or T, a
@@ -1094,6 +1101,7 @@ build_jail() {
         --setenv TMPDIR /tmp
         --setenv AGENT_JAIL "$profile"
     )
+    ((agent_context)) && b+=(--setenv AGENT_JAIL_CONTEXT "$AGENT_JAIL_CONTEXT_MSG")
     [[ -n ${EDITOR:-} ]] && b+=(--setenv EDITOR "$EDITOR")
     [[ -n ${VISUAL:-} ]] && b+=(--setenv VISUAL "$VISUAL")
     if [[ $net == allowlist ]]; then
@@ -1640,7 +1648,7 @@ check_setup() {
 # --- configuration files ------------------------------------------------------
 
 # The options a config file may set: "name=" takes a value, "name" is a switch.
-readonly CONFIG_KEYS=" net= allow-host= host-port= jail-port= git= ro= bin= hide= show= no-hide seccomp= gpu= wayland blend memory= tasks= "
+readonly CONFIG_KEYS=" net= allow-host= host-port= jail-port= git= ro= bin= hide= show= no-hide seccomp= gpu= wayland blend agent-context memory= tasks= "
 
 # Set cfg_keys, cfg_values and cfg_where (file:line) to the settings in config
 # file $1. Each line is "name = value", or just "name" for a switch; a line
@@ -1838,7 +1846,7 @@ fi
 
 net=isolated git_mode=protect github_auth=0 force=0 dry_run=0 inspect=0 list=0 check=0 install='' install_all=0
 host_ports=() jail_ports=() allow_hosts=() extra_ro=() extra_bins=() hide_default=1 hide_patterns=() show_patterns=()
-memory=$MEMORY_DEFAULT tasks=$TASKS_DEFAULT limits_asked=0 seccomp=on gpu=on gpu_asked=0 wayland=1 wayland_asked=0 blend=0
+memory=$MEMORY_DEFAULT tasks=$TASKS_DEFAULT limits_asked=0 seccomp=on gpu=on gpu_asked=0 wayland=1 wayland_asked=0 blend=0 agent_context=0
 while (($#)); do
     case $1 in
         --net)        net=${2:?--net needs a mode}; shift 2 ;;
@@ -1866,6 +1874,7 @@ while (($#)); do
         --wayland)    wayland=1 wayland_asked=1; shift ;;
         --no-wayland) wayland=0; shift ;;
         --blend)      blend=1; shift ;;
+        --agent-context) agent_context=1; shift ;;
         --gpu)        gpu=${2:?--gpu needs on or off}; gpu_asked=1; shift 2 ;;
         --gpu=*)      gpu=${1#*=}; gpu_asked=1; shift ;;
         --print-seccomp)
