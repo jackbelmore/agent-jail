@@ -17,6 +17,8 @@ readonly VERSION=0.2.0
 readonly DNS_ADDR=169.254.1.1     # address pasta answers DNS on, inside the jail
 readonly PROXY_PORT=3128          # the --allow-host forwarder, inside the jail
 readonly PROXY_SOCKET=/tmp/.agent-jail-proxy   # the proxy's socket, inside the jail
+readonly OPEN_SOCKET=/tmp/.agent-jail-open     # host-browser URL bridge socket
+readonly OPEN_HELPER=/tmp/.agent-jail-open-url # in-jail BROWSER wrapper
 # File names hidden in the project unless --no-hide, and the ones among them
 # that stay visible: templates, not secrets. --hide and --show add to these.
 readonly HIDE_DEFAULT=(.env '.env.*' '*.pem' '*.key' '*.p12' '*.pfx' '*.jks' '*.keystore'
@@ -111,6 +113,8 @@ Options:
   --github-auth     pass GH_TOKEN and configure the GitHub HTTPS helper
                     for a shell or codex run (command line only)
   --ro PATH         also expose PATH read-only (repeatable)
+  --share-tmp       bind-mount the host's /tmp instead of an isolated tmpfs
+                    (weakens isolation; useful for host IPC like Blender MCP)
   --bin PATH        expose an executable read-only and put it on PATH
                     (repeatable; symlinks keep their basename)
   --seccomp MODE    on   refuse TIOCSTI, ptrace, keyctl, io_uring and other
@@ -851,6 +855,101 @@ report_proxy() {
     printf '%s\n' "$refused" >&2
 }
 
+# Python source for the host-side URL bridge. Listens on a Unix socket and
+# forwards validated http:// and https:// URLs to xdg-open on the host.
+open_bridge_py() {
+    cat <<'EOF'
+import os, socket, subprocess, sys, threading, time, urllib.parse
+
+sock_path, parent_pid = sys.argv[1], int(sys.argv[2])
+last_open = 0.0
+lock = threading.Lock()
+
+def valid_url(url):
+    if not url or len(url) > 4096:
+        return False
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in url):
+        return False
+    p = urllib.parse.urlsplit(url)
+    return p.scheme in ("http", "https") and bool(p.netloc)
+
+def handle(conn):
+    global last_open
+    try:
+        data = b""
+        while len(data) < 4097:
+            chunk = conn.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+            if b"\n" in data:
+                break
+        url = data.split(b"\n", 1)[0].decode("utf-8", "replace").rstrip("\r")
+        if not valid_url(url):
+            return
+        with lock:
+            now = time.monotonic()
+            if now - last_open < 1.0:
+                return
+            last_open = now
+        subprocess.Popen(
+            ["xdg-open", "--", url],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
+def watch_parent():
+    while True:
+        try:
+            os.kill(parent_pid, 0)
+        except OSError:
+            os._exit(0)
+        time.sleep(0.5)
+
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sock_path)
+srv.listen(16)
+threading.Thread(target=watch_parent, daemon=True).start()
+while True:
+    conn, _ = srv.accept()
+    threading.Thread(target=handle, args=(conn,), daemon=True).start()
+EOF
+}
+
+# Start the host-browser URL bridge on $tmp/open.sock and write $tmp/open-url.
+start_open_bridge() {
+    local i
+    command -v python3 >/dev/null && command -v xdg-open >/dev/null || return 0
+    cat >"$tmp/open-url" <<EOF
+#!/usr/bin/python3 -I
+import socket, sys
+if len(sys.argv) < 2 or not sys.argv[1]:
+    sys.exit(0)
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+try:
+    s.connect("$OPEN_SOCKET")
+    s.sendall((sys.argv[1] + "\n").encode("utf-8", "surrogateescape"))
+finally:
+    s.close()
+EOF
+    chmod 0755 "$tmp/open-url"
+    python3 -I -c "$(open_bridge_py)" "$tmp/open.sock" "$$" </dev/null 2>/dev/null &
+    open_bridge_pid=$!
+    for ((i = 0; i < 80; i++)); do
+        [[ -S $tmp/open.sock ]] && return 0
+        kill -0 "$open_bridge_pid" 2>/dev/null || break
+        sleep 0.025
+    done
+    kill "$open_bridge_pid" 2>/dev/null || true
+    open_bridge_pid=
+}
+
 # --- the sandbox ------------------------------------------------------------
 
 # Latest numeric version subdirectory under $1, or nothing.
@@ -929,9 +1028,13 @@ build_jail() {
         --proc /proc
         --dev /dev
         --size "$shm_sz" --tmpfs /dev/shm
-        --size "$tmp_sz" --tmpfs /tmp
         --size "$home_sz" --tmpfs "$HOME"
     )
+    if ((share_tmp)); then
+        b+=(--bind /tmp /tmp)
+    else
+        b+=(--size "$tmp_sz" --tmpfs /tmp)
+    fi
     for p in "${ro_paths[@]}"; do
         [[ -e $p ]] || die "no such path: $p"
         b+=(--ro-bind "$p" "$p")
@@ -948,6 +1051,13 @@ build_jail() {
     done
     b+=(--bind "$dir" "$dir")
     [[ $net == allowlist ]] && b+=(--bind "$tmp/proxy.sock" "$PROXY_SOCKET")
+    start_open_bridge
+    if [[ -S $tmp/open.sock ]]; then
+        b+=(--bind "$tmp/open.sock" "$OPEN_SOCKET" --ro-bind "$tmp/open-url" "$OPEN_HELPER")
+        [[ -e /usr/bin/xdg-open ]] && b+=(--ro-bind "$tmp/open-url" /usr/bin/xdg-open)
+        [[ -e /usr/bin/firefox && -e /usr/bin/true ]] && b+=(--ro-bind /usr/bin/true /usr/bin/firefox)
+        env+=(BROWSER="$OPEN_HELPER")
+    fi
 
     # Git runs hooks and config-defined commands (core.fsmonitor, core.hooksPath,
     # filters, pagers) on the host the next time you type `git status` there. Make
@@ -1846,7 +1956,7 @@ fi
 
 net=isolated git_mode=protect github_auth=0 force=0 dry_run=0 inspect=0 list=0 check=0 install='' install_all=0
 host_ports=() jail_ports=() allow_hosts=() extra_ro=() extra_bins=() hide_default=1 hide_patterns=() show_patterns=()
-memory=$MEMORY_DEFAULT tasks=$TASKS_DEFAULT limits_asked=0 seccomp=on gpu=on gpu_asked=0 wayland=1 wayland_asked=0 blend=0 agent_context=0
+memory=$MEMORY_DEFAULT tasks=$TASKS_DEFAULT limits_asked=0 seccomp=on gpu=on gpu_asked=0 wayland=1 wayland_asked=0 blend=0 agent_context=0 share_tmp=0
 while (($#)); do
     case $1 in
         --net)        net=${2:?--net needs a mode}; shift 2 ;;
@@ -1862,6 +1972,7 @@ while (($#)); do
         --github-auth) github_auth=1; shift ;;
         --ro)         extra_ro+=("${2:?--ro needs a path}"); shift 2 ;;
         --ro=*)       extra_ro+=("${1#*=}"); shift ;;
+        --share-tmp)  share_tmp=1; shift ;;
         --bin)        extra_bins+=("${2:?--bin needs a path}"); shift 2 ;;
         --bin=*)      extra_bins+=("${1#*=}"); shift ;;
         --hide)       hide_patterns+=("${2:?--hide needs a pattern}"); shift 2 ;;
@@ -1958,6 +2069,7 @@ tmp=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/agent-jail.XXXXXX")
 menu_open=0
 cleanup() {
     [[ -n ${proxy_pid:-} ]] && kill "$proxy_pid" 2>/dev/null
+    [[ -n ${open_bridge_pid:-} ]] && kill "$open_bridge_pid" 2>/dev/null
     rm -rf -- "$tmp"
     # Restore the cursor and line wrap if the picker was left with q, Esc or Ctrl-C.
     if ((menu_open)); then printf '\e[?25h\e[?7h' >&2; fi
