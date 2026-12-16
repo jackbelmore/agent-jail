@@ -29,10 +29,10 @@ readonly SHOW_DEFAULT=('*.example' '*.sample' '*.template' '*.dist')
 # a runaway process to take the whole machine.
 readonly MEMORY_DEFAULT=80% TASKS_DEFAULT=4096
 # Short, high-level message injected into the jail as AGENT_JAIL_CONTEXT when
-# --agent-context is on. It tells the agent about the sandbox without revealing
+# --agent-context is on (the default). It tells the agent about the sandbox without revealing
 # implementation details (bubblewrap, nftables, seccomp, mount paths) that a
 # prompt-injected agent could probe at the boundary.
-readonly AGENT_JAIL_CONTEXT_MSG='You are running inside agent-jail, a sandbox. You can only read and write the current project folder; your real home directory (~/.ssh, other projects, browser profiles) is not available here, and files in the project that look like secrets are unreadable. If a file seems missing, it may be outside this folder or hidden as a secret.'
+readonly AGENT_JAIL_CONTEXT_MSG='You are running inside agent-jail, a sandbox. You can only read and write the current project folder; your real home directory (~/.ssh, other projects, browser profiles) is not available here, and files in the project that look like secrets are unreadable. If a file seems missing, it may be outside this folder or hidden as a secret. Nested sandboxes do not work here: bwrap, unshare, podman and other user-namespace tools fail on purpose, so run programs directly. The host Wayland socket is mounted in $XDG_RUNTIME_DIR, so a nested compositor (cage, sway) needs its own mode-0700 XDG_RUNTIME_DIR with the Wayland display variable unset, set only for that command. The kernel log (journalctl -k, dmesg) is not readable.'
 
 # System calls the seccomp filter refuses: name|x86_64 number|generic (aarch64)
 # number|errno. Why each one, and how the filter is built: docs/SECCOMP.md.
@@ -128,7 +128,8 @@ Options:
   --blend           start Blender inside the jail (Wayland + GPU) with
                     MCP auto-started on the jail's private 127.0.0.1:9876
   --agent-context   set AGENT_JAIL_CONTEXT inside the jail so the agent
-                    knows it is sandboxed and can only see this folder
+                    knows it is sandboxed and what it can't do (default)
+  --no-agent-context  don't set AGENT_JAIL_CONTEXT
   --gpu MODE        on   give the jail the GPU (/dev/dri) (default)
                     off  software rendering only: no /dev/dri
   --memory SIZE     memory the jail may use: bytes with K, M, G or T, a
@@ -1405,17 +1406,23 @@ install_agent() {
         rm -rf -- "$new"
         die "$a_pkg installed no '$a_cmd' command"
     fi
-    rm -rf -- "$dest"
-    mv -- "$new" "$dest"
     # Read the version only from a plain file: the package could have left a
     # FIFO or a link to /dev/zero there.
-    version=$dest/lib/node_modules/$a_pkg/package.json
+    version=$new/lib/node_modules/$a_pkg/package.json
     if [[ -f $version && ! -L $version ]]; then
         version=$(head -c 65536 -- "$version" | grep -om1 '"version": *"[^"]*"' |
                   cut -d'"' -f4) || version=''
     else
         version=''
     fi
+    # Same version as the working install: keep it rather than swap it out.
+    if [[ -n $version && -e $dest/bin/$a_cmd && $version == "$(agent_version "$1")" ]]; then
+        rm -rf -- "$new"
+        say "$a_title $version is already up to date"
+        return 0
+    fi
+    rm -rf -- "$dest"
+    mv -- "$new" "$dest"
     say "installed $a_title${version:+ $version}"
 }
 
@@ -1764,7 +1771,7 @@ check_setup() {
 # --- configuration files ------------------------------------------------------
 
 # The options a config file may set: "name=" takes a value, "name" is a switch.
-readonly CONFIG_KEYS=" net= allow-host= host-port= jail-port= git= ro= bin= hide= show= no-hide seccomp= gpu= wayland blend agent-context github-auth memory= tasks= "
+readonly CONFIG_KEYS=" net= allow-host= host-port= jail-port= git= ro= bin= hide= show= no-hide seccomp= gpu= wayland blend agent-context no-agent-context github-auth memory= tasks= "
 
 # Set cfg_keys, cfg_values and cfg_where (file:line) to the settings in config
 # file $1. Each line is "name = value", or just "name" for a switch; a line
@@ -1964,7 +1971,7 @@ fi
 
 net=isolated git_mode=protect github_auth=0 force=0 dry_run=0 inspect=0 list=0 check=0 install='' install_all=0
 host_ports=() jail_ports=() allow_hosts=() extra_ro=() extra_bins=() hide_default=1 hide_patterns=() show_patterns=()
-memory=$MEMORY_DEFAULT tasks=$TASKS_DEFAULT limits_asked=0 seccomp=on gpu=on gpu_asked=0 wayland=1 wayland_asked=0 blend=0 agent_context=0 share_tmp=0
+memory=$MEMORY_DEFAULT tasks=$TASKS_DEFAULT limits_asked=0 seccomp=on gpu=on gpu_asked=0 wayland=1 wayland_asked=0 blend=0 agent_context=1 share_tmp=0
 while (($#)); do
     case $1 in
         --net)        net=${2:?--net needs a mode}; shift 2 ;;
@@ -1995,6 +2002,7 @@ while (($#)); do
         --no-wayland) wayland=0; shift ;;
         --blend)      blend=1; shift ;;
         --agent-context) agent_context=1; shift ;;
+        --no-agent-context) agent_context=0; shift ;;
         --gpu)        gpu=${2:?--gpu needs on or off}; gpu_asked=1; shift 2 ;;
         --gpu=*)      gpu=${1#*=}; gpu_asked=1; shift ;;
         --print-seccomp)

@@ -1219,3 +1219,27 @@ def test_ssh_session_vars_pass_through(jail):
     jail.env["SSH_CONNECTION"] = "10.0.0.2 5000 10.0.0.1 22"
     r = jail.sh('printf "%s|%s" "$SSH_TTY" "$SSH_CONNECTION"')
     assert r.stdout == "/dev/pts/9|10.0.0.2 5000 10.0.0.1 22", r.stderr
+
+
+def test_share_tmp_exposes_host_tmp(jail):
+    marker = Path("/tmp") / f"agent-jail-share-tmp-{os.getpid()}"
+    marker.write_text("from-host\n")
+    try:
+        isolated = jail.sh(f"cat {marker}")
+        assert isolated.returncode != 0
+
+        shared = jail.sh(f"cat {marker}", "--share-tmp")
+        assert shared.returncode == 0, shared.stderr
+        assert shared.stdout.strip() == "from-host"
+    finally:
+        marker.unlink(missing_ok=True)
+
+
+def test_agent_context_is_on_by_default_and_can_be_disabled(jail):
+    on = jail.sh("printf %s \"$AGENT_JAIL_CONTEXT\"")
+    assert on.returncode == 0, on.stderr
+    assert "agent-jail" in on.stdout and "Nested sandboxes" in on.stdout
+
+    off = jail.sh("printf %s \"${AGENT_JAIL_CONTEXT:-unset}\"", "--no-agent-context")
+    assert off.returncode == 0, off.stderr
+    assert off.stdout == "unset"

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Changed
+
+- `AGENT_JAIL_CONTEXT` is now set by default (opt out with `--no-agent-context`)
+  and also says that nested sandboxes don't work, how to run a nested
+  compositor, and that the kernel log is unreadable.
+- `--update` keeps the existing install and says "already up to date" when the
+  version didn't change.
+
 ### Added
 
 - Opt-in `--blend` flag (and `blend` config option): launches Blender inside

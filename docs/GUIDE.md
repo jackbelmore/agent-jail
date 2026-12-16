@@ -266,17 +266,17 @@ sequenceDiagram
 
 ### Telling the agent it is sandboxed
 
-By default the agent isn't told it's in a jail, so if a file seems missing it may guess the wrong reason (deleted, renamed, wrong path). Pass `--agent-context` to set `AGENT_JAIL_CONTEXT` inside the jail with a short, high-level message:
+Unless you pass `--no-agent-context`, agent-jail sets `AGENT_JAIL_CONTEXT` inside the jail to a short message, so the agent doesn't guess the wrong reason when a file is missing or a tool fails:
 
-> You are running inside agent-jail, a sandbox. You can only read and write the current project folder; your real home directory (~/.ssh, other projects, browser profiles) is not available here, and files in the project that look like secrets are unreadable. If a file seems missing, it may be outside this folder or hidden as a secret.
+> You are running inside agent-jail, a sandbox. You can only read and write the current project folder; your real home directory (~/.ssh, other projects, browser profiles) is not available here, and files in the project that look like secrets are unreadable. If a file seems missing, it may be outside this folder or hidden as a secret. Nested sandboxes do not work here: bwrap, unshare, podman and other user-namespace tools fail on purpose, so run programs directly. The host Wayland socket is mounted in $XDG_RUNTIME_DIR, so a nested compositor (cage, sway) needs its own mode-0700 XDG_RUNTIME_DIR with the Wayland display variable unset, set only for that command. The kernel log (journalctl -k, dmesg) is not readable.
 
-The message is intentionally vague about how the jail is built (bubblewrap, nftables, seccomp, mount paths) — a prompt-injected agent shouldn't get a roadmap for probing the boundary.
+The message is intentionally vague about how the jail is built (bubblewrap, nftables, seccomp, mount paths): a prompt-injected agent shouldn't get a roadmap for probing the boundary.
 
-How you make the agent actually read it depends on the agent. `AGENT_JAIL_CONTEXT` is just an environment variable; add it to your agent's system prompt or instructions, for example by referencing `$AGENT_JAIL_CONTEXT` in a CLAUDE.md, AGENTS.md, or the agent's skill/instruction settings. It is off by default; opt in per-run or in your config file:
+`AGENT_JAIL_CONTEXT` is just an environment variable, so how the agent reads it depends on the agent: reference `$AGENT_JAIL_CONTEXT` in a CLAUDE.md, AGENTS.md, or the agent's instruction settings. To turn it off per run use `--no-agent-context`, or put it in your config file:
 
 ```ini
 # ~/.config/agent-jail/config
-agent-context
+no-agent-context
 ```
 
 ### NVIDIA GPU checks
@@ -461,7 +461,8 @@ agent-jail [options] [PROFILE [ARGS...]]
   --seccomp on|off           the seccomp filter (default on; off lets debuggers work)
   --wayland                  expose the Wayland socket (for clipboard paste; no GPU, X11 or D-Bus)
   --blend                    start Blender inside the jail (Wayland + GPU) with MCP on 127.0.0.1:9876
-  --agent-context            set AGENT_JAIL_CONTEXT inside the jail so the agent knows it is sandboxed and can only see this folder
+  --agent-context            set AGENT_JAIL_CONTEXT inside the jail so the agent knows it is sandboxed (default)
+  --no-agent-context         don't set AGENT_JAIL_CONTEXT
   --gpu on|off               GPU access: on by default for chatgpt, or opt-in for any profile
   --memory SIZE|PERCENT|off  memory limit (default 50% of RAM)
   --tasks N|off              process and thread limit (default 4096)
