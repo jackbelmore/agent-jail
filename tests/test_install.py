@@ -32,6 +32,16 @@ def test_check_starts_a_test_jail(jail):
 
 
 @needs_pasta
+def test_check_ignores_user_config(jail):
+    config = jail.home / ".config/agent-jail/config"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("ro = /no/such/path\n")
+    r = jail.run("--check", net="")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "a test jail starts (--net isolated)" in r.stdout
+
+
+@needs_pasta
 def test_install_script_installs_and_uninstalls(jail):
     jail.env["SHELL"] = "/usr/bin/fish"
     r = install(jail)

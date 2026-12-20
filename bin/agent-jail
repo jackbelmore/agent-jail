@@ -1722,7 +1722,7 @@ check_setup() {
 
     if ((can_jail)); then
         dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/agent-jail-check.XXXXXX")
-        if out=$(cd "$dir" && "$self" --net "$test_net" shell -c 'test ! -e ~/.ssh' \
+        if out=$(cd "$dir" && XDG_CONFIG_HOME="$dir/config" "$self" --net "$test_net" shell -c 'test ! -e ~/.ssh' \
                      </dev/null 2>&1); then
             passed "a test jail starts (--net $test_net)"
         else
