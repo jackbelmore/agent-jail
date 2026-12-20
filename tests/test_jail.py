@@ -94,7 +94,7 @@ def test_environment_is_cleared(jail):
     assert "AGENT_JAIL=shell" in r.stdout
 
 
-@pytest.mark.parametrize("profile", ["shell", "codex"])
+@pytest.mark.parametrize("profile", ["shell", "claude", "codex"])
 def test_github_auth_is_opt_in(jail, profile):
     token = "github-auth-test-canary"
     jail.env["GH_TOKEN"] = token
@@ -102,6 +102,8 @@ def test_github_auth_is_opt_in(jail, profile):
     jail.env.pop("XDG_RUNTIME_DIR")
     if profile == "codex":
         jail.fake_npm_tool("@openai/codex", "codex")
+    if profile == "claude":
+        jail.fake_npm_tool("@anthropic-ai/claude-code", "claude")
     private_env = ["--no-wayland", "--shell", profile, "-c",
                    'test -z "${GH_TOKEN+x}${DBUS_SESSION_BUS_ADDRESS+x}${GIT_CONFIG_COUNT+x}"']
     r = jail.run(*private_env)
@@ -1198,3 +1200,22 @@ def test_blend_runs_blender_inside_jail_and_is_ignored_in_project_file(jail):
         ignored = jail.run("--dry-run", "shell")
         assert "ignoring 'blend' in .agent-jail" in ignored.stderr
         assert "agent-jail-blend" not in ignored.stdout
+
+
+def test_github_auth_from_user_config(jail):
+    if not os.access("/usr/bin/gh", os.X_OK):
+        pytest.skip("GitHub authentication needs /usr/bin/gh")
+    config = jail.home / ".config/agent-jail/config"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("github-auth\n")
+    jail.env["GH_TOKEN"] = "github-auth-config-canary"
+    r = jail.run("--no-wayland", "shell", "-c",
+                 'test "$GH_TOKEN" = github-auth-config-canary && test -n "$GIT_CONFIG_COUNT"')
+    assert r.returncode == 0, r.stderr
+
+
+def test_ssh_session_vars_pass_through(jail):
+    jail.env["SSH_TTY"] = "/dev/pts/9"
+    jail.env["SSH_CONNECTION"] = "10.0.0.2 5000 10.0.0.1 22"
+    r = jail.sh('printf "%s|%s" "$SSH_TTY" "$SSH_CONNECTION"')
+    assert r.stdout == "/dev/pts/9|10.0.0.2 5000 10.0.0.1 22", r.stderr

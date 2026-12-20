@@ -452,7 +452,7 @@ agent-jail [options] [PROFILE [ARGS...]]
   --host-port PORT           expose 127.0.0.1:PORT from the host (repeatable)
   --jail-port PORT           expose 127.0.0.1:PORT from the jail to the host (repeatable)
   --git protect|ro|off       git protection (default protect)
-  --github-auth              pass GH_TOKEN for GitHub HTTPS Git access in shell or codex
+  --github-auth              pass GH_TOKEN for GitHub HTTPS Git access in shell, claude or codex
   --ro PATH                  expose an extra path read-only
   --bin PATH                 expose an executable read-only and put it on PATH
   --hide PATTERN             also hide project files named like PATTERN
@@ -481,11 +481,15 @@ in from a trusted project's directory:
 
 ```sh
 agent-jail --github-auth shell -c 'GIT_TERMINAL_PROMPT=0 git ls-remote origin HEAD'
+agent-jail --github-auth claude
 agent-jail --github-auth codex
 ```
 
 The flag configures Git's credential helper for `https://github.com` for that
-run. It is available on the command line only. The host's Git configuration
+run. Without `GH_TOKEN` it uses the token of the host's `gh` login
+(`gh auth token`). To have it on for every shell, Claude Code and Codex run,
+put `github-auth` on a line of `~/.config/agent-jail/config`; there it is
+skipped for other agents and when there is no token. The host's Git configuration
 and desktop keyring stay outside the jail. Every process inside the opted-in
 jail can read the token. For fetching, use a fine-grained token with read
 access to the target repository and keep the opt-in limited to runs that

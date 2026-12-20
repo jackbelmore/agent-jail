@@ -111,7 +111,8 @@ Options:
                     ro        all of .git read-only (no commits inside)
                     off       no extra git protection
   --github-auth     pass GH_TOKEN and configure the GitHub HTTPS helper
-                    for a shell or codex run (command line only)
+                    for a shell, claude or codex run (or github-auth in the
+                    user config; uses the gh login if GH_TOKEN is unset)
   --ro PATH         also expose PATH read-only (repeatable)
   --share-tmp       bind-mount the host's /tmp instead of an isolated tmpfs
                     (weakens isolation; useful for host IPC like Blender MCP)
@@ -1221,6 +1222,11 @@ build_jail() {
         b+=(--setenv NO_PROXY "localhost,127.0.0.1,::1" --setenv no_proxy "localhost,127.0.0.1,::1"
             --setenv NODE_USE_ENV_PROXY 1)
     fi
+    # Over SSH, TUIs such as Codex copy with OSC 52 to the local terminal, but
+    # only when they can tell the session is remote.
+    for v in SSH_TTY SSH_CONNECTION SSH_CLIENT; do
+        [[ -n ${!v:-} ]] && b+=(--setenv "$v" "${!v}")
+    done
     for kv in "${env[@]}"; do b+=(--setenv "${kv%%=*}" "${kv#*=}"); done
     if ((github_auth)); then
         b+=(--args 4
@@ -1758,7 +1764,7 @@ check_setup() {
 # --- configuration files ------------------------------------------------------
 
 # The options a config file may set: "name=" takes a value, "name" is a switch.
-readonly CONFIG_KEYS=" net= allow-host= host-port= jail-port= git= ro= bin= hide= show= no-hide seccomp= gpu= wayland blend agent-context memory= tasks= "
+readonly CONFIG_KEYS=" net= allow-host= host-port= jail-port= git= ro= bin= hide= show= no-hide seccomp= gpu= wayland blend agent-context github-auth memory= tasks= "
 
 # Set cfg_keys, cfg_values and cfg_where (file:line) to the settings in config
 # file $1. Each line is "name = value", or just "name" for a switch; a line
@@ -1949,6 +1955,8 @@ if [[ -e $user_config ]]; then
     read_config "$user_config"
     config_args=()
     for i in "${!cfg_keys[@]}"; do
+        # From the config file, github-auth applies only where it can.
+        if [[ ${cfg_keys[i]} == github-auth ]]; then config_args+=(--github-auth=auto); continue; fi
         config_args+=("--${cfg_keys[i]}${cfg_values[i]:+=${cfg_values[i]}}")
     done
     set -- "${config_args[@]}" "$@"
@@ -1970,6 +1978,7 @@ while (($#)); do
         --git)        git_mode=${2:?--git needs a mode}; shift 2 ;;
         --git=*)      git_mode=${1#*=}; shift ;;
         --github-auth) github_auth=1; shift ;;
+        --github-auth=auto) ((github_auth)) || github_auth=2; shift ;;
         --ro)         extra_ro+=("${2:?--ro needs a path}"); shift 2 ;;
         --ro=*)       extra_ro+=("${1#*=}"); shift ;;
         --share-tmp)  share_tmp=1; shift ;;
@@ -2016,11 +2025,23 @@ case $net in isolated|none|host) ;; *) die "--net must be isolated, none or host
 case $git_mode in protect|ro|off) ;; *) die "--git must be protect, ro or off" ;; esac
 case $seccomp in on|off) ;; *) die "--seccomp must be on or off" ;; esac
 case $gpu in on|off) ;; *) die "--gpu must be on or off" ;; esac
+if ((github_auth == 2)) && { [[ -n $install ]] || ((install_all || check || list)); }; then
+    github_auth=0
+fi
+if ((github_auth)) && [[ -z ${GH_TOKEN:-} && -x /usr/bin/gh ]]; then
+    # No GH_TOKEN exported: use the token of the host's gh login.
+    GH_TOKEN=$(/usr/bin/gh auth token 2>/dev/null) || GH_TOKEN=''
+    [[ -n $GH_TOKEN ]] && export GH_TOKEN
+fi
+if ((github_auth == 2)) && [[ -z ${GH_TOKEN:-} || ! -x /usr/bin/gh ]]; then
+    warn "github-auth in the config: no GH_TOKEN and no gh login, so GitHub push is off"
+    github_auth=0
+fi
 if ((github_auth)); then
     if [[ -n $install ]] || ((install_all || check || list)); then
-        die "--github-auth is for a shell or codex run"
+        die "--github-auth is for a shell, claude or codex run"
     fi
-    [[ -n ${GH_TOKEN:-} ]] || die "--github-auth needs GH_TOKEN in the host environment"
+    [[ -n ${GH_TOKEN:-} ]] || die "--github-auth needs GH_TOKEN in the host environment or a gh login"
     [[ -x /usr/bin/gh ]] || die "--github-auth needs /usr/bin/gh installed on the host"
 fi
 for p in "${host_ports[@]}" "${jail_ports[@]}"; do
@@ -2120,8 +2141,11 @@ else
     exit 2
 fi
 declare -F "profile_$profile" >/dev/null || die "unknown profile: $profile (see --help)"
-if ((github_auth)) && [[ $profile != shell && $profile != codex ]]; then
-    die "--github-auth is supported by the shell and codex profiles"
+if ((github_auth == 2)) && [[ $profile != shell && $profile != claude && $profile != codex ]]; then
+    github_auth=0
+fi
+if ((github_auth)) && [[ $profile != shell && $profile != claude && $profile != codex ]]; then
+    die "--github-auth is supported by the shell, claude and codex profiles"
 fi
 [[ $profile == shell || $profile == ollama ]] || offer_install
 
