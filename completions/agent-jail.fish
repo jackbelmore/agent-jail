@@ -31,8 +31,9 @@ complete -c agent-jail -n $before -l show -x -d "Don't hide files named like thi
 complete -c agent-jail -n $before -l no-hide -d 'Hide no files, not even .env and keys'
 complete -c agent-jail -n $before -l seccomp -x -a 'on off' -d 'The seccomp filter'
 complete -c agent-jail -n $before -l wayland -d 'Expose the Wayland socket (e.g. for clipboard paste)'
+complete -c agent-jail -n $before -l no-wayland -d "Don't expose the Wayland socket"
 complete -c agent-jail -n $before -l blend -d 'Start Blender inside the jail with MCP on localhost:9876'
-complete -c agent-jail -n $before -l gpu -x -a 'on off' -d 'GPU for a desktop app'
+complete -c agent-jail -n $before -l gpu -x -a 'on off' -d 'GPU access (default off, except chatgpt and --blend)'
 complete -c agent-jail -n $before -l memory -x -a '25% 50% 75% 4G 8G off' -d 'Memory limit'
 complete -c agent-jail -n $before -l tasks -x -a '1024 4096 off' -d 'Process and thread limit'
 complete -c agent-jail -n $before -l shell -d "Start bash with the agent's view"

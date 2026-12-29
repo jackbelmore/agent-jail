@@ -4,11 +4,24 @@
 
 ### Changed
 
+- The GPU and the Wayland socket are off by default, except for `chatgpt` and
+  `--blend`, as the threat model says. Turn them on with `--gpu on` and
+  `--wayland`, or `gpu = on` and `wayland` in the config file. `npm install`
+  jails never get either.
+- The jail has no memory limit by default; set one with `--memory` or `memory =`
+  in the config file. The 4096-task limit stays on.
 - `AGENT_JAIL_CONTEXT` is now set by default (opt out with `--no-agent-context`)
   and also says that nested sandboxes don't work, how to run a nested
-  compositor, and that the kernel log is unreadable.
-- `--update` keeps the existing install and says "already up to date" when the
-  version didn't change.
+  compositor, whether the Wayland socket is there, and that the kernel log is unreadable.
+- `--update` asks npm for the latest version first, and says "already up to date"
+  without downloading anything when you have it. `--install NAME` always
+  downloads.
+
+### Fixed
+
+- A jail close to its `--memory` limit no longer freezes, agent included. The
+  `MemoryHigh` throttle 10% below the limit is gone, so a runaway process is
+  killed at the limit instead of stalling everything in the jail.
 
 ### Added
 

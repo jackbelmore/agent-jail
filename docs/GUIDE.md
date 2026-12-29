@@ -104,7 +104,8 @@ rather than your global npm folder. `npm install` runs in a jail of its own that
 can write only the new copy, so a package's install scripts can't read your files
 or plant anything outside it. The agent then runs from that copy, which it can't
 modify. Running `--install` again updates it; if the update fails, the old copy
-stays.
+stays. `agent-jail --update` updates every agent installed this way, and downloads
+only those with a newer version on npm.
 
 An agent installed this way is used before one on your `PATH`; otherwise
 `agent-jail` runs the one on your `PATH`. `agent-jail --list` prints the list
@@ -258,17 +259,20 @@ sequenceDiagram
 | `.git/hooks`, `.git/config` | read-only (commits still work; `--git ro` blocks those too) |
 | Agent and editor settings in the project (`.claude/`, `.codex/`, `.mcp.json`, `.vscode/`, `.envrc`, ...) | read/write, but any change is reported after the run |
 | Environment | cleared (API keys and tokens in your shell don't leak in) |
-| `/run/user` (D-Bus, Wayland, PipeWire) | absent, except the Wayland socket with `--wayland` or the `chatgpt` profile |
+| `/run/user` (D-Bus, Wayland, PipeWire) | absent, except the Wayland socket with `--wayland`, `--blend` or the `chatgpt` profile |
+| GPU (`/dev/dri`, NVIDIA devices) | absent, except with `--gpu on`, `--blend` or the `chatgpt` profile |
 | Network (`--net isolated`, the default) | own network namespace via [pasta]; nftables rejects loopback, RFC 1918, CGNAT/Tailscale, link-local and multicast; public internet works |
 | Processes | own PID namespace; can't create user namespaces; no capabilities |
 | System calls | a seccomp filter refuses terminal injection (`TIOCSTI`), `ptrace`, the kernel keyring, `io_uring`, `bpf` and others agents don't need ([SECCOMP.md](SECCOMP.md)) |
-| Memory and processes | at most half the RAM and 4096 processes and threads, through a systemd scope (`--memory`, `--tasks`) |
+| Memory and processes | at most 4096 processes and threads (`--tasks`), and no memory limit unless you set one (`--memory`), through a systemd scope |
 
 ### Telling the agent it is sandboxed
 
 Unless you pass `--no-agent-context`, agent-jail sets `AGENT_JAIL_CONTEXT` inside the jail to a short message, so the agent doesn't guess the wrong reason when a file is missing or a tool fails:
 
-> You are running inside agent-jail, a sandbox. You can only read and write the current project folder; your real home directory (~/.ssh, other projects, browser profiles) is not available here, and files in the project that look like secrets are unreadable. If a file seems missing, it may be outside this folder or hidden as a secret. Nested sandboxes do not work here: bwrap, unshare, podman and other user-namespace tools fail on purpose, so run programs directly. The host Wayland socket is mounted in $XDG_RUNTIME_DIR, so a nested compositor (cage, sway) needs its own mode-0700 XDG_RUNTIME_DIR with the Wayland display variable unset, set only for that command. The kernel log (journalctl -k, dmesg) is not readable.
+> You are running inside agent-jail, a sandbox. You can only read and write the current project folder; your real home directory (~/.ssh, other projects, browser profiles) is not available here, and files in the project that look like secrets are unreadable. If a file seems missing, it may be outside this folder or hidden as a secret. Nested sandboxes do not work here: bwrap, unshare, podman and other user-namespace tools fail on purpose, so run programs directly. The kernel log (journalctl -k, dmesg) is not readable. The host display and clipboard are not available; a headless compositor (cage, sway) needs its own mode-0700 XDG_RUNTIME_DIR, set only for that command.
+
+When the jail has the Wayland socket, the last sentence instead says where it is mounted and how to run a nested compositor beside it.
 
 The message is intentionally vague about how the jail is built (bubblewrap, nftables, seccomp, mount paths): a prompt-injected agent shouldn't get a roadmap for probing the boundary.
 
@@ -339,13 +343,17 @@ outside the jail would run them with all of your access.
 
 ### Memory and process limits
 
-The jail runs in a systemd scope, which caps the memory it may use (half the RAM
-by default, with no swap) and the number of processes and threads (4096), so a
-runaway build or a fork bomb can't freeze your desktop. A fork bomb runs out of
-processes inside the jail; a process that reaches the memory limit is killed by
-the kernel while the agent itself stays alive (`OOMPolicy=continue`). Files the agent writes to `/tmp` and its home directory
-are held in memory, so they count too. Change the limits with `--memory 8G` or
-`--memory 25%` and `--tasks 1000`, or turn one off with `off`. While the agent
+The jail runs in a systemd scope, which caps the number of processes and threads
+(4096 by default), so a fork bomb runs out of processes inside the jail. Memory
+isn't limited by default: the jail can use as much as any other program, so a
+runaway build can slow down or freeze your desktop.
+
+Set a memory limit with `--memory 8G` or `--memory 25%`, or `memory = 8G` in the
+config file. The jail then gets no swap, and when it reaches the limit the kernel
+kills a process in it, usually the largest, while the rest keeps running
+(`OOMPolicy=continue`). Files the agent writes to `/tmp` and its home directory
+are held in memory, so they count too. Change the process limit with
+`--tasks 1000`, or turn it off with `--tasks off`. While the agent
 runs, `systemctl --user status` lists the scope as, for example,
 `agent-jail claude in ~/Projects/my-app`.
 
@@ -459,12 +467,13 @@ agent-jail [options] [PROFILE [ARGS...]]
   --show PATTERN             don't hide files named like PATTERN
   --no-hide                  hide no files, not even .env and keys
   --seccomp on|off           the seccomp filter (default on; off lets debuggers work)
-  --wayland                  expose the Wayland socket (for clipboard paste; no GPU, X11 or D-Bus)
+  --wayland                  expose the Wayland socket (for clipboard paste; no GPU, X11 or D-Bus); on by default only for chatgpt and --blend
+  --no-wayland               don't expose the Wayland socket, even if the config file turns it on
   --blend                    start Blender inside the jail (Wayland + GPU) with MCP on 127.0.0.1:9876
   --agent-context            set AGENT_JAIL_CONTEXT inside the jail so the agent knows it is sandboxed (default)
   --no-agent-context         don't set AGENT_JAIL_CONTEXT
-  --gpu on|off               GPU access: on by default for chatgpt, or opt-in for any profile
-  --memory SIZE|PERCENT|off  memory limit (default 50% of RAM)
+  --gpu on|off               GPU access (default off, but on for chatgpt and --blend)
+  --memory SIZE|PERCENT|off  memory limit (default off)
   --tasks N|off              process and thread limit (default 4096)
   --shell                    run bash with the profile's sandbox instead
   --force                    run in a directory that is normally refused
@@ -510,8 +519,8 @@ hide = terraform.tfstate
 memory = 8G
 ```
 
-Options on the command line win over the file. `net`, `git`, `memory` and
-`tasks` take the last value given; `host-port`, `ro`, `hide` and `show` add up.
+Options on the command line win over the file. `net`, `git`, `gpu`,
+`memory` and `tasks` take the last value given; `host-port`, `ro`, `hide` and `show` add up.
 
 A project can have its own `.agent-jail` file in the same format, but it can only
 make the jail **stricter**, because whoever wrote the project (or the agent, in an

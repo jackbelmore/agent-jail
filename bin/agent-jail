@@ -25,14 +25,19 @@ readonly HIDE_DEFAULT=(.env '.env.*' '*.pem' '*.key' '*.p12' '*.pfx' '*.jks' '*.
     id_rsa id_dsa id_ecdsa id_ecdsa_sk id_ed25519 id_ed25519_sk
     .netrc .git-credentials .pgpass '*.kdbx')
 readonly SHOW_DEFAULT=('*.example' '*.sample' '*.template' '*.dist')
-# Default --memory and --tasks: room for an agent and a big build, but not for
-# a runaway process to take the whole machine.
-readonly MEMORY_DEFAULT=80% TASKS_DEFAULT=4096
+# Default --memory and --tasks. Memory is unlimited unless asked for: the jail
+# contains access, and games and big builds need the RAM. The tasks limit stops
+# a fork bomb.
+readonly MEMORY_DEFAULT=off TASKS_DEFAULT=4096
 # Short, high-level message injected into the jail as AGENT_JAIL_CONTEXT when
 # --agent-context is on (the default). It tells the agent about the sandbox without revealing
 # implementation details (bubblewrap, nftables, seccomp, mount paths) that a
 # prompt-injected agent could probe at the boundary.
-readonly AGENT_JAIL_CONTEXT_MSG='You are running inside agent-jail, a sandbox. You can only read and write the current project folder; your real home directory (~/.ssh, other projects, browser profiles) is not available here, and files in the project that look like secrets are unreadable. If a file seems missing, it may be outside this folder or hidden as a secret. Nested sandboxes do not work here: bwrap, unshare, podman and other user-namespace tools fail on purpose, so run programs directly. The host Wayland socket is mounted in $XDG_RUNTIME_DIR, so a nested compositor (cage, sway) needs its own mode-0700 XDG_RUNTIME_DIR with the Wayland display variable unset, set only for that command. The kernel log (journalctl -k, dmesg) is not readable.'
+readonly AGENT_JAIL_CONTEXT_MSG='You are running inside agent-jail, a sandbox. You can only read and write the current project folder; your real home directory (~/.ssh, other projects, browser profiles) is not available here, and files in the project that look like secrets are unreadable. If a file seems missing, it may be outside this folder or hidden as a secret. Nested sandboxes do not work here: bwrap, unshare, podman and other user-namespace tools fail on purpose, so run programs directly. The kernel log (journalctl -k, dmesg) is not readable.'
+# Added to it, depending on whether the jail has the Wayland socket.
+# shellcheck disable=SC2016  # the agent's $XDG_RUNTIME_DIR, not this script's
+readonly CONTEXT_WAYLAND=' The host Wayland socket is mounted in $XDG_RUNTIME_DIR, so a nested compositor (cage, sway) needs its own mode-0700 XDG_RUNTIME_DIR with the Wayland display variable unset, set only for that command.'
+readonly CONTEXT_NO_WAYLAND=' The host display and clipboard are not available; a headless compositor (cage, sway) needs its own mode-0700 XDG_RUNTIME_DIR, set only for that command.'
 
 # System calls the seccomp filter refuses: name|x86_64 number|generic (aarch64)
 # number|errno. Why each one, and how the filter is built: docs/SECCOMP.md.
@@ -122,16 +127,18 @@ Options:
                          system calls agents don't need (default)
                     off  no seccomp filter (debuggers work)
   --wayland         expose the Wayland socket (for clipboard paste in TUI
-                    agents); on by default when a session exists, no GPU,
-                    X11 or D-Bus
-  --no-wayland      don't expose the Wayland socket even when a session exists
+                    agents), but no GPU, X11 or D-Bus; on by default only for
+                    chatgpt and --blend
+  --no-wayland      don't expose the Wayland socket, even if the config file
+                    turns it on
   --blend           start Blender inside the jail (Wayland + GPU) with
                     MCP auto-started on the jail's private 127.0.0.1:9876
   --agent-context   set AGENT_JAIL_CONTEXT inside the jail so the agent
                     knows it is sandboxed and what it can't do (default)
   --no-agent-context  don't set AGENT_JAIL_CONTEXT
-  --gpu MODE        on   give the jail the GPU (/dev/dri) (default)
-                    off  software rendering only: no /dev/dri
+  --gpu MODE        on   give the jail the GPU (/dev/dri); the default only
+                         for chatgpt and --blend
+                    off  software rendering only: no /dev/dri (default)
   --memory SIZE     memory the jail may use: bytes with K, M, G or T, a
                     percentage of RAM, or off (default $MEMORY_DEFAULT)
   --tasks N         processes and threads the jail may run, or off
@@ -146,7 +153,8 @@ Options:
   --check           check that everything agent-jail needs is installed
   --install NAME    install or update NAME's npm package for the jail; npm
                     and the package's install scripts run inside a jail too
-  --install-all     install or update every agent agent-jail manages to latest
+  --install-all     update every agent agent-jail has installed to the latest
+                    version; the ones already on it are not downloaded again
   --update          same as --install-all
   --force           run in a directory that is normally refused
   --dry-run         print the sandbox command instead of running it
@@ -368,8 +376,14 @@ seed() {
 #   env          extra NAME=VALUE pairs
 #   path         extra directories put in front of PATH
 #   block_hosts  hostnames that resolve to 0.0.0.0 inside the jail
-#   gui          1 for a desktop app: gives it the Wayland socket and, unless
-#                --gpu off, the GPU
+#   gui          1 for a desktop app; it also calls desktop_defaults
+
+# A desktop app and Blender get the Wayland socket and the GPU, which are off for
+# everything else, unless the user or the project's .agent-jail chose already.
+desktop_defaults() {
+    ((wayland_asked)) || wayland=1
+    ((gpu_asked)) || gpu=on
+}
 
 profile_claude() {
     use_agent claude
@@ -504,6 +518,7 @@ profile_chatgpt() {
     local bin
     use_agent chatgpt
     gui=1
+    desktop_defaults
     bin=$(find_agent chatgpt)
     # A copy outside /usr needs its whole directory; use_agent exposed only the
     # launcher script.
@@ -568,13 +583,10 @@ use_limits() {
     limit_props=() limits_off=''
     if [[ $memory != off ]]; then
         # Without MemorySwapMax a runaway would page the machine to a halt
-        # instead of being stopped at the limit.
-        local mem_high=''
-        if [[ $memory =~ ^([0-9]+)%$ ]] && ((BASH_REMATCH[1] > 10)); then
-            mem_high="$((BASH_REMATCH[1] - 10))%"
-        fi
+        # instead of being stopped at the limit. No MemoryHigh: with no swap to
+        # reclaim into, a jail between the two is throttled without end, agent
+        # included, and never reaches the limit that would kill the runaway.
         limit_props+=(-p "MemoryMax=$memory" -p MemorySwapMax=0)
-        [[ -n $mem_high ]] && limit_props+=(-p "MemoryHigh=$mem_high")
         probe+=" && test -e \"\$d/memory.max\""
     fi
     if [[ $tasks != off ]]; then
@@ -985,7 +997,7 @@ prepare_blender_config() {
 # Set run to the command that starts cmd in a jail on directory $1, with git
 # protection $2, from the profile variables above.
 build_jail() {
-    local dir=$1 git=$2 b p rel kv g f m h ports in_ports jail_path=("${path[@]}") inner_cmd blender_bin bcfg_ver=''
+    local dir=$1 git=$2 b p rel kv g f m h ports in_ports jail_path=("${path[@]}") inner_cmd blender_bin bcfg_ver='' context
     {
         printf '127.0.0.1 localhost agent-jail\n::1 localhost agent-jail\n'
         for h in "${block_hosts[@]}"; do printf '0.0.0.0 %s\n:: %s\n' "$h" "$h"; done
@@ -1114,7 +1126,7 @@ build_jail() {
     # A desktop app, --wayland, or --blend talks to the compositor over a Unix
     # socket in the runtime directory; X11 stays out of reach (its abstract
     # socket is in the host's network namespace).
-    if ((gui || wayland || blend)); then
+    if ((wayland)); then
         local rt=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} wl=${WAYLAND_DISPLAY:-wayland-0}
         [[ $wl == /* ]] || wl=$rt/$wl
         if [[ ! -S $wl ]]; then
@@ -1134,17 +1146,12 @@ build_jail() {
                 die "$a_title needs a Wayland session: no socket at $wl"
             elif ((blend)); then
                 die "--blend needs a Wayland session: no socket at $wl"
-            elif ((wayland_asked)); then
-                die "--wayland needs a Wayland session: no socket at $wl"
             else
-                # --wayland is on by default; no session → skip the socket
-                wayland=0
+                die "--wayland needs a Wayland session: no socket at $wl"
             fi
         fi
-        if ((wayland)); then
-            b+=(--perms 0700 --dir "$rt" --ro-bind "$wl" "$rt/wayland-0")
-            env+=(XDG_RUNTIME_DIR="$rt" WAYLAND_DISPLAY=wayland-0 XDG_SESSION_TYPE=wayland)
-        fi
+        b+=(--perms 0700 --dir "$rt" --ro-bind "$wl" "$rt/wayland-0")
+        env+=(XDG_RUNTIME_DIR="$rt" WAYLAND_DISPLAY=wayland-0 XDG_SESSION_TYPE=wayland)
         if ((gui)); then
             for kv in XCURSOR_THEME XCURSOR_SIZE; do
                 [[ -z ${!kv:-} ]] || env+=("$kv=${!kv}")
@@ -1153,7 +1160,7 @@ build_jail() {
     fi
 
     # Render nodes (plus NVIDIA device nodes when present) and graphics config.
-    # Enabled by default for every profile, or disabled with --gpu off.
+    # Only with --gpu on, or by default for a desktop app or --blend.
     if [[ $gpu == on && -e /dev/dri ]]; then
         b+=(--dev-bind /dev/dri /dev/dri)
         for p in /dev/nvidia[0-9]* /dev/nvidiactl /dev/nvidia-modeset /dev/nvidia-uvm /dev/nvidia-uvm-tools; do
@@ -1213,7 +1220,10 @@ build_jail() {
         --setenv TMPDIR /tmp
         --setenv AGENT_JAIL "$profile"
     )
-    ((agent_context)) && b+=(--setenv AGENT_JAIL_CONTEXT "$AGENT_JAIL_CONTEXT_MSG")
+    if ((agent_context)); then
+        if ((wayland)); then context=$CONTEXT_WAYLAND; else context=$CONTEXT_NO_WAYLAND; fi
+        b+=(--setenv AGENT_JAIL_CONTEXT "$AGENT_JAIL_CONTEXT_MSG$context")
+    fi
     [[ -n ${EDITOR:-} ]] && b+=(--setenv EDITOR "$EDITOR")
     [[ -n ${VISUAL:-} ]] && b+=(--setenv VISUAL "$VISUAL")
     if [[ $net == allowlist ]]; then
@@ -1376,25 +1386,46 @@ run_jail() {
 }
 
 # Install or update agent NAME's npm package in $tools_dir/NAME. npm and the
-# package's install scripts run in a jail that can write only the new copy.
+# package's install scripts run in a jail that can write only the new copy. With
+# "update" as $2, skip the download when the install is already the latest.
 install_agent() {
     agent_info "$1" || die "$1 is not an installable agent (see --list)"
     [[ $a_pkg ]] || die "$(not_npm)"
     [[ $net != none ]] || die "installing needs the network; leave out --net none"
-    local dest=$tools_dir/$1 new=$tools_dir/.$1.new npm version
-    local wayland=0 blend=0 gpu_asked=0 github_auth=0 jail_ports=() host_ports=() extra_bins=()
+    local dest=$tools_dir/$1 new=$tools_dir/.$1.new npm version status=0
+    local wayland=0 gpu=off blend=0 github_auth=0 jail_ports=() host_ports=() extra_bins=()
     npm=$(resolve npm) || die "npm is not installed (needed to install $a_title)"
 
     cmd=() ro_paths=() state=() imports=() env=() path=() block_hosts=() hidden=() gui=0
     use_node npm
     ro_paths+=("$(pkg_root "$npm" || echo "$npm")")
-    cmd=("$node" "$npm" install --global --prefix "$new" --no-fund --no-audit
-         --loglevel=warn "$a_pkg")
     env=(npm_config_update_notifier=false)
 
     rm -rf -- "$new"
     mkdir -p -- "$new"
     git_before=
+    version=$(agent_version "$1")
+    if [[ ${2:-} == update && -n $version && -e $dest/bin/$a_cmd ]] && ((!dry_run)); then
+        # Into a file, not $(...): the jail's helper processes keep stdout open.
+        # If the lookup fails, the full install below decides.
+        (
+            cmd=("$node" "$npm" view --fetch-retries=0 "$a_pkg" version)
+            profile=install build_jail "$new" off
+            run_jail
+        ) >"$tmp/latest" 2>/dev/null || status=$?
+        if ((status > 128)); then
+            rm -rf -- "$new"
+            die "checking for a new $a_title version was interrupted"
+        fi
+        if ((status == 0)) && [[ $(head -c 256 -- "$tmp/latest") == "$version" ]]; then
+            rm -rf -- "$new"
+            say "$a_title $version is already up to date"
+            return 0
+        fi
+    fi
+
+    cmd=("$node" "$npm" install --global --prefix "$new" --no-fund --no-audit
+         --loglevel=warn "$a_pkg")
     profile=install build_jail "$new" off
     say "installing $a_pkg into $(tilde "$dest") (npm runs inside the jail)"
     if ! run_jail; then
@@ -1859,8 +1890,9 @@ apply_project_config() {
                 fi ;;
             gpu)
                 case $value in on|off) ;; *) die "$where: gpu must be on or off" ;; esac
-                if [[ $value == off && $gpu == on ]]; then
-                    gpu=off applied+=("gpu off")
+                # Unasked, the GPU may still come on later, for a desktop app.
+                if [[ $value == off ]] && { [[ $gpu == on ]] || ((!gpu_asked)); }; then
+                    gpu=off gpu_asked=1 applied+=("gpu off")
                 elif [[ $value != "$gpu" ]]; then
                     ignored+=("gpu = $value")
                 fi ;;
@@ -1971,7 +2003,7 @@ fi
 
 net=isolated git_mode=protect github_auth=0 force=0 dry_run=0 inspect=0 list=0 check=0 install='' install_all=0
 host_ports=() jail_ports=() allow_hosts=() extra_ro=() extra_bins=() hide_default=1 hide_patterns=() show_patterns=()
-memory=$MEMORY_DEFAULT tasks=$TASKS_DEFAULT limits_asked=0 seccomp=on gpu=on gpu_asked=0 wayland=1 wayland_asked=0 blend=0 agent_context=1 share_tmp=0
+memory=$MEMORY_DEFAULT tasks=$TASKS_DEFAULT limits_asked=0 seccomp=on gpu=off gpu_asked=0 wayland=0 wayland_asked=0 blend=0 agent_context=1 share_tmp=0
 while (($#)); do
     case $1 in
         --net)        net=${2:?--net needs a mode}; shift 2 ;;
@@ -1999,7 +2031,7 @@ while (($#)); do
         --seccomp)    seccomp=${2:?--seccomp needs on or off}; shift 2 ;;
         --seccomp=*)  seccomp=${1#*=}; shift ;;
         --wayland)    wayland=1 wayland_asked=1; shift ;;
-        --no-wayland) wayland=0; shift ;;
+        --no-wayland) wayland=0 wayland_asked=1; shift ;;
         --blend)      blend=1; shift ;;
         --agent-context) agent_context=1; shift ;;
         --no-agent-context) agent_context=0; shift ;;
@@ -2123,7 +2155,7 @@ if ((install_all)); then
         agent_info "$name"
         [[ -n $a_pkg ]] || continue                # not npm-installable
         [[ -e $tools_dir/$name/bin/$a_cmd ]] || continue  # not installed by agent-jail
-        ( install_agent "$name" ) || warn "skipping $a_title: install failed"
+        ( install_agent "$name" update ) || warn "skipping $a_title: install failed"
     done
     exit 0
 fi
@@ -2171,6 +2203,7 @@ state_dir=$state_base/$profile
 cmd=() ro_paths=() state=() imports=() env=() path=() block_hosts=() gui=0
 mkdir -p -- "$state_dir"
 rest=("$@")
+((blend)) && desktop_defaults
 "profile_$profile" "$@"
 ((inspect)) && cmd=(/usr/bin/bash)
 cmd+=("${rest[@]}")

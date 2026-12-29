@@ -233,11 +233,13 @@ def test_memory_limit_stops_a_runaway(jail):
 @needs_systemd
 def test_tmpfs_write_hits_enospc_before_oom(jail):
     jail.with_user_session()
+    # Past the 32 MB cap, in small writes: a big buffer would count against the limit too.
     fill = (
         "python3 -I -c 'import errno\n"
         "try:\n"
         "    with open(\"../big\", \"wb\") as f:\n"
-        "        f.write(b\"x\" * (32 * 1024 * 1024))\n"
+        "        for _ in range(1024):\n"
+        "            f.write(b\"x\" * 65536)\n"
         "except OSError as e:\n"
         "    print(e.errno == errno.ENOSPC)\n'"
     )
@@ -258,12 +260,17 @@ def test_memory_limit_keeps_the_agent_alive_when_a_child_ooms(jail):
 
 
 @needs_systemd
-def test_limits_are_on_by_default(jail):
+def test_default_limits(jail):
     jail.with_user_session()
     r = jail.run("--dry-run", "shell", net="none")
     assert r.stdout.startswith("systemd-run --user --scope")
-    assert "MemoryMax=" not in r.stdout and "TasksMax=4096" in r.stdout
-    assert "OOMPolicy=continue" in r.stdout
+    assert "TasksMax=4096" in r.stdout and "OOMPolicy=continue" in r.stdout
+    assert "-p Memory" not in r.stdout
+
+    # Without swap, MemoryHigh stalls the whole jail instead of stopping a runaway.
+    r = jail.run("--dry-run", "--memory", "80%", "shell", net="none")
+    assert "MemoryMax=80%" in r.stdout
+    assert "MemorySwapMax=0" in r.stdout and "MemoryHigh" not in r.stdout
 
     r = jail.run("--dry-run", "--memory", "off", "--tasks", "off", "shell", net="none")
     assert "systemd-run" not in r.stdout
@@ -475,6 +482,46 @@ def test_failed_install_keeps_the_previous_one(jail):
 
 @needs_node
 @needs_pasta
+def test_update_downloads_only_a_new_version(jail):
+    # Answers "npm view" with the latest version and logs what else it was asked.
+    def npm(latest, view_status=0):
+        (jail.bin / "npm").write_text(f"""
+const fs = require("fs"), path = require("path");
+const a = process.argv.slice(2), pkg = "@openai/codex";
+if (fs.existsSync("/dev/dri")) console.log("GPU");
+if (a[0] === "view") {{ console.log("{latest}"); process.exit({view_status}); }}
+console.log("DOWNLOAD");
+const prefix = a[a.indexOf("--prefix") + 1], lib = path.join(prefix, "lib/node_modules", pkg);
+fs.mkdirSync(lib, {{ recursive: true }});
+fs.writeFileSync(path.join(lib, "package.json"), '{{"version": "{latest}"}}');
+fs.writeFileSync(path.join(lib, "cli.js"), "");
+fs.mkdirSync(path.join(prefix, "bin"));
+fs.symlinkSync(`../lib/node_modules/${{pkg}}/cli.js`, path.join(prefix, "bin/codex"));
+""")
+        (jail.bin / "npm").chmod(0o755)
+
+    npm("1.0.0")
+    r = jail.run("--install", "codex", net="isolated")
+    assert "DOWNLOAD" in r.stdout and "installed Codex 1.0.0" in r.stderr
+
+    # With the GPU in the version check's jail, "GPU" would spoil the version.
+    r = jail.run("--gpu", "on", "--update", net="isolated")
+    assert r.returncode == 0 and "DOWNLOAD" not in r.stdout
+    assert "Codex 1.0.0 is already up to date" in r.stderr and "installing" not in r.stderr
+    assert not (jail.tools("codex").parent / ".codex.new").exists()
+
+    # --install always downloads, and so does --update when the lookup fails.
+    assert "DOWNLOAD" in jail.run("--install", "codex", net="isolated").stdout
+    npm("1.0.0", view_status=1)
+    assert "DOWNLOAD" in jail.run("--update", net="isolated").stdout
+
+    npm("1.1.0")
+    r = jail.run("--update", net="isolated")
+    assert "DOWNLOAD" in r.stdout and "installed Codex 1.1.0" in r.stderr
+
+
+@needs_node
+@needs_pasta
 def test_installed_agent_is_read_only(jail):
     jail.fake_npm()
     jail.run("--install", "codex", net="isolated")
@@ -660,6 +707,37 @@ def test_gpu_off_leaves_the_app_without_dri(jail):
     assert "/dev/dri" not in r.stdout and "--disable-gpu" in r.stdout
 
 
+def test_gpu_and_wayland_are_only_on_by_default_for_desktop_apps(jail):
+    app, sock, srv = fake_chatgpt_app(jail)
+    (jail.bin / "blender").write_text("#!/bin/sh\n")
+    (jail.bin / "blender").chmod(0o755)
+    has_dri = os.path.exists("/dev/dri")
+
+    def dry(*args):
+        r = jail.run("--dry-run", *args)
+        assert r.returncode == 0, r.stderr
+        return "/dev/dri" in r.stdout, "wayland-0" in r.stdout
+
+    with srv:
+        assert dry("shell") == (False, False)
+        assert dry("chatgpt") == dry("--blend", "shell") == (has_dri, True)
+        assert dry("--gpu", "off", "--no-wayland", "chatgpt") == (False, False)
+        assert dry("--gpu", "off", "--no-wayland", "--blend", "shell") == (False, False)
+
+        user_config(jail, "gpu = on\nwayland\n")
+        assert dry("shell") == (has_dri, True)
+        assert dry("--gpu", "off", "--no-wayland", "shell") == (False, False)
+        user_config(jail, "gpu = off\n")
+        assert dry("chatgpt") == dry("--blend", "shell") == (False, True)
+
+        # A project can turn the GPU off, whoever turned it on, but never on.
+        user_config(jail, "")
+        (jail.work / ".agent-jail").write_text("gpu = off\n")
+        assert dry("--blend", "shell") == dry("--gpu", "on", "--blend", "shell") == (False, True)
+        (jail.work / ".agent-jail").write_text("gpu = on\n")
+        assert dry("shell") == (False, False)
+
+
 def test_project_file_can_turn_the_gpu_off_but_not_on(jail):
     app, sock, srv = fake_chatgpt_app(jail)
     with srv:
@@ -787,12 +865,14 @@ def test_wayland_config_allowed_for_user_and_ignored_in_project_file(jail):
 
 @needs_node
 @needs_pasta
-def test_install_does_not_expose_wayland(jail):
+def test_install_does_not_expose_wayland_or_gpu(jail):
     _, srv = fake_wayland_socket(jail)
     jail.fake_npm()
     with srv:
-        r = jail.run("--dry-run", "--wayland", "--install", "codex", net="isolated")
+        user_config(jail, "gpu = on\n")
+        r = jail.run("--dry-run", "--wayland", "--gpu", "on", "--install", "codex", net="isolated")
     assert r.returncode == 0, r.stderr
+    assert "/dev/dri" not in r.stdout and "/sys/devices" not in r.stdout
     assert "wayland-0" not in r.stdout
     assert "--setenv WAYLAND_DISPLAY" not in r.stdout
 
@@ -947,7 +1027,7 @@ def test_project_file_cannot_loosen_the_jail(jail, host_tcp_server):
     assert r.stdout.split() == ["REFUSED"], r.stderr
     assert "Read-only file system" in r.stderr and "Permission denied" in r.stderr
     for setting in ["net = host", "git = off", f"host-port = {host_tcp_server}", "ro = /etc",
-                    "show = .env", "no-hide", "memory = off", "tasks = off"]:
+                    "show = .env", "no-hide", "tasks = off"]:
         assert f"ignoring '{setting}' in .agent-jail" in r.stderr
 
 
@@ -958,6 +1038,10 @@ def test_project_file_can_only_lower_limits(jail):
     r = jail.run("--dry-run", "--memory", "2G", "shell", net="none")
     assert "MemoryMax=1G" in r.stdout and "TasksMax=4096" in r.stdout
     assert "ignoring 'tasks = 100000'" in r.stderr
+
+    (jail.work / ".agent-jail").write_text("memory = off\n")
+    r = jail.run("--dry-run", "--memory", "2G", "shell", net="none")
+    assert "MemoryMax=2G" in r.stdout and "ignoring 'memory = off'" in r.stderr
 
 
 def test_bad_or_symlinked_project_file_stops_the_run(jail, tmp_path):
@@ -1239,6 +1323,12 @@ def test_agent_context_is_on_by_default_and_can_be_disabled(jail):
     on = jail.sh("printf %s \"$AGENT_JAIL_CONTEXT\"")
     assert on.returncode == 0, on.stderr
     assert "agent-jail" in on.stdout and "Nested sandboxes" in on.stdout
+    assert "Wayland socket is mounted" not in on.stdout
+
+    _, srv = fake_wayland_socket(jail)
+    with srv:
+        wl = jail.sh("printf %s \"$AGENT_JAIL_CONTEXT\"", "--wayland")
+    assert "Wayland socket is mounted in $XDG_RUNTIME_DIR" in wl.stdout, wl.stderr
 
     off = jail.sh("printf %s \"${AGENT_JAIL_CONTEXT:-unset}\"", "--no-agent-context")
     assert off.returncode == 0, off.stderr

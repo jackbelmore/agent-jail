@@ -3,7 +3,6 @@ import subprocess
 import time
 from pathlib import Path
 
-
 BIN = str(Path(__file__).resolve().parent.parent / "bin" / "agent-jail")
 
 
@@ -31,6 +30,7 @@ def test_open_bridge_allows_http_and_https(tmp_path: Path):
         ],
         cwd=tmp_path,
         env=env,
+        check=False,
         capture_output=True,
         text=True,
         timeout=15,
@@ -60,6 +60,7 @@ def test_open_bridge_rejects_non_http_schemes(tmp_path: Path):
         ],
         cwd=tmp_path,
         env=env,
+        check=False,
         capture_output=True,
         text=True,
         timeout=15,
