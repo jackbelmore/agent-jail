@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Install agent-jail for yourself: the command in ~/.local/bin, and tab
-# completion for bash and fish. Run it again after a git pull to update.
+# completion for bash and fish. To update, run a newer copy of it.
 #
-#   ./install.sh              install or update, then check the setup
+#   ./install.sh              install or update, then check the setup; offers to
+#                             install missing packages, and asks first
 #   ./install.sh --uninstall  remove the command and completions (the agents'
 #                             logins and installs in ~/.local/share/agent-jail stay)
 set -euo pipefail
@@ -31,9 +32,12 @@ case ${1:-} in
         done
         echo "The agents' logins and installs are still in $(tilde "$data/agent-jail");"
         echo "delete that folder to remove them too."
+        if [[ -e $config/agent-jail ]]; then
+            echo "Your settings are still in $(tilde "$config/agent-jail")."
+        fi
         exit 0 ;;
     -h|--help)
-        sed -n '2,7s/^# \{0,1\}//p' "$0"
+        sed -n '2,8s/^# \{0,1\}//p' "$0"
         exit 0 ;;
     *)
         echo "usage: $0 [--uninstall]" >&2
@@ -59,4 +63,5 @@ case ":$PATH:" in
         esac ;;
 esac
 
+# It shows what is missing and, in a terminal, offers to install it.
 "$bin_dir/agent-jail" --check

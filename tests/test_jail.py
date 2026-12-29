@@ -905,14 +905,17 @@ def test_uninstalled_agent_is_refused_without_a_terminal(jail):
     assert "--install codex" in r.stderr
 
 
-def pty_run(jail, keys, *args, term="xterm-256color"):
-    """Run agent-jail on a 100-column terminal, typing each of keys when the
-    output goes quiet. Returns the exit status and everything it printed."""
+def pty_run(jail, keys, *args, term="xterm-256color", first_run=False, script=JAIL):
+    """Run agent-jail (or script) on a 100-column terminal, typing each of keys
+    when the output goes quiet. Returns the exit status and everything it
+    printed. Unless first_run, a config file keeps the first-run questions away."""
+    if not first_run and not config_file(jail).exists():
+        user_config(jail, "")
     pid, fd = pty.fork()
     if pid == 0:
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
         os.chdir(jail.work)
-        os.execve(str(JAIL), [str(JAIL), *args], {**jail.env, "TERM": term})
+        os.execve(str(script), [str(script), *args], {**jail.env, "TERM": term})
     out, keys, deadline = b"", list(keys), time.time() + 30
     while time.time() < deadline:
         if select.select([fd], [], [], 0.5)[0]:
@@ -973,8 +976,12 @@ def test_without_a_terminal_no_profile_prints_usage(jail):
 
 # --- config files -----------------------------------------------------------
 
+def config_file(jail) -> Path:
+    return jail.home / ".config" / "agent-jail" / "config"
+
+
 def user_config(jail, text: str) -> None:
-    cfg = jail.home / ".config" / "agent-jail" / "config"
+    cfg = config_file(jail)
     cfg.parent.mkdir(parents=True, exist_ok=True)
     cfg.write_text(text)
 
@@ -1054,6 +1061,155 @@ def test_bad_or_symlinked_project_file_stops_the_run(jail, tmp_path):
     (jail.work / ".agent-jail").symlink_to(tmp_path / "elsewhere")
     r = jail.sh("echo ran")
     assert "ran" not in r.stdout and "not a symlink" in r.stderr
+
+
+# --- first-run setup ----------------------------------------------------------
+
+HAS_GPU = os.path.exists("/dev/dri")
+SETTINGS = re.compile(r"^(?!#)\S.*$", re.M)
+
+
+def gpu_answer(key: str) -> list[str]:
+    """The answer to the GPU question, which is asked only if there is a GPU."""
+    return [key] if HAS_GPU else []
+
+
+def test_first_run_asks_once_and_saves_the_answers(jail):
+    _, srv = fake_wayland_socket(jail)
+    keys = ["y\r", *gpu_answer("y\r")]
+    with srv:
+        status, out = pty_run(jail, keys, "--net", "none", "shell", "-c", "echo in-jail",
+                              first_run=True)
+        assert status == 0, out
+        assert "paste images and copy text? [y/N]" in out
+        assert "can read your clipboard" in out
+        # The answers count for this run, and for the next one, which asks nothing.
+        status, again = pty_run(jail, [], "--net", "none", "shell", "-c", "echo in-jail",
+                                first_run=True)
+    assert "[y/N]" not in again and "in-jail" in again
+    for text in (out, again):
+        assert "Clipboard: on" in text
+        assert ("GPU: on" in text) == HAS_GPU
+    assert SETTINGS.findall(config_file(jail).read_text()) == [
+        "wayland", *(["gpu = on"] if HAS_GPU else [])]
+
+
+def test_first_run_defaults_to_no_and_does_not_ask_again(jail):
+    _, srv = fake_wayland_socket(jail)
+    with srv:
+        # Enter for the first question, Ctrl-D for the second.
+        _, out = pty_run(jail, ["\r", *gpu_answer("\x04")], "--net", "none", "shell", "-c",
+                         "echo in-jail", first_run=True)
+        assert "in-jail" in out
+        assert "Clipboard: off (--wayland)" in out
+        assert SETTINGS.findall(config_file(jail).read_text()) == []
+        _, out = pty_run(jail, [], "--net", "none", "shell", "-c", "echo in-jail",
+                         first_run=True)
+        assert "[y/N]" not in out and "in-jail" in out
+
+
+def test_first_run_answers_lose_to_the_command_line(jail):
+    _, srv = fake_wayland_socket(jail)
+    with srv:
+        _, out = pty_run(jail, ["y\r", *gpu_answer("y\r")], "--net", "none", "--no-wayland",
+                         "--gpu", "off", "shell", "-c", "true", first_run=True)
+    assert "Clipboard: off" in out and "GPU: off" in out
+
+
+def test_first_run_never_asks_without_a_terminal_or_replaces_a_config(jail, tmp_path):
+    _, srv = fake_wayland_socket(jail)
+    with srv:
+        r = jail.sh("echo in-jail")
+        assert "in-jail" in r.stdout and "[y/N]" not in r.stderr
+        assert not config_file(jail).exists()
+        # Even an empty file, or a link that leads nowhere, is the user's own.
+        user_config(jail, "")
+        _, out = pty_run(jail, [], "--net", "none", "shell", "-c", "true", first_run=True)
+        assert "[y/N]" not in out and config_file(jail).read_text() == ""
+        config_file(jail).unlink()
+        config_file(jail).symlink_to(tmp_path / "nowhere")
+        _, out = pty_run(jail, [], "--net", "none", "shell", "-c", "true", first_run=True)
+        assert "[y/N]" not in out and not (tmp_path / "nowhere").exists()
+
+
+def test_setup_uses_xdg_config_home_and_can_run_again(jail, tmp_path):
+    jail.env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+    cfg = tmp_path / "xdg/agent-jail/config"
+    _, srv = fake_wayland_socket(jail)
+    with srv:
+        status, _ = pty_run(jail, ["y\r", *gpu_answer("\r")], "--setup", first_run=True)
+        assert status == 0 and SETTINGS.findall(cfg.read_text()) == ["wayland"]
+        assert not config_file(jail).exists()
+        pty_run(jail, ["n\r", *gpu_answer("\r")], "--setup", first_run=True)
+        assert SETTINGS.findall(cfg.read_text()) == []
+
+
+def test_setup_leaves_an_edited_config_alone(jail):
+    user_config(jail, "memory = 8G\n")
+    status, out = pty_run(jail, [], "--setup")
+    assert status == 0 and "won't change them" in out and "[y/N]" not in out
+    assert config_file(jail).read_text() == "memory = 8G\n"
+    r = jail.run("--setup")
+    assert r.returncode != 0 and "needs a terminal" in r.stderr
+
+
+# --- the status line ----------------------------------------------------------
+
+def status_line(r) -> str:
+    lines = [row for row in r.stderr.splitlines() if "Clipboard:" in row]
+    assert len(lines) == 1, r.stderr
+    assert "Clipboard:" not in r.stdout
+    return lines[0].removeprefix("agent-jail: ")
+
+
+@needs_pasta
+def test_status_line_shows_the_defaults(jail):
+    assert status_line(jail.sh("true", net="isolated")) == (
+        "Clipboard: off (--wayland) · GPU: off (--gpu on) · Internet: public only")
+    assert "Internet: public only, plus this computer's port 11434" in status_line(
+        jail.sh("true", "--host-port", "11434", net="isolated"))
+
+
+def test_status_line_shows_the_final_settings(jail):
+    on = "GPU: on (--gpu off)" if HAS_GPU else "GPU: none found"
+    _, srv = fake_wayland_socket(jail)
+    with srv:
+        user_config(jail, "wayland\ngpu = on\nnet = none\n")
+        line = status_line(jail.run("shell", "-c", "true", net=""))
+        assert line == f"Clipboard: on (--no-wayland) · {on} · Internet: off (--net isolated)"
+        # The command line wins over the config file.
+        line = status_line(jail.sh("true", "--no-wayland", "--gpu", "off"))
+        assert line.startswith("Clipboard: off (--wayland) · GPU: off (--gpu on)")
+        # No option can undo what the project's file turned off.
+        (jail.work / ".agent-jail").write_text("gpu = off\nnet = none\n")
+        line = status_line(jail.sh("true", "--gpu", "on"))
+        assert "GPU: off (set by .agent-jail) · Internet: off (set by .agent-jail)" in line
+
+
+@needs_pasta
+def test_status_line_shows_allowed_sites(jail):
+    opts = ["--allow-host", "example.com", "--allow-host", "*.example.org:8443"]
+    line = status_line(jail.sh("true", *opts, net="isolated"))
+    assert "Internet: only example.com and *.example.org:8443 (--allow-host)" in line
+    (jail.work / ".agent-jail").write_text("allow-host = example.com\n")
+    line = status_line(jail.sh("true", *opts, net="isolated"))
+    assert "Internet: only example.com (set by .agent-jail)" in line
+
+
+def test_status_line_shows_what_a_desktop_app_gets(jail):
+    _, _, srv = fake_chatgpt_app(jail)
+    with srv:
+        line = status_line(jail.run("chatgpt"))
+        assert line.startswith("Clipboard: on · GPU: " + ("on" if HAS_GPU else "none found"))
+
+
+def test_status_line_after_the_picker_does_not_repeat_the_network(jail):
+    _, out = pty_run(jail, ["s", "exit\r"], "--net", "none")
+    assert "Clipboard: off (--wayland)" in out and "Internet:" not in out
+
+
+def test_dry_run_has_no_status_line(jail):
+    assert "Clipboard:" not in jail.run("--dry-run", "shell").stderr
 
 
 # --- refusals and arguments -------------------------------------------------

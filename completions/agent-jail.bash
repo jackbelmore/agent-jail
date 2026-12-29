@@ -4,6 +4,7 @@
 _agent_jail() {
     local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD - 1]} i
     local agents="claude codex agy qwen opencode continue crush copilot chatgpt ollama"
+    local npm_agents="claude codex qwen opencode continue crush copilot"
 
     # Options come before the profile; after it, every word is the agent's.
     for ((i = 1; i < COMP_CWORD; i++)); do
@@ -20,15 +21,17 @@ _agent_jail() {
         --seccomp)   mapfile -t COMPREPLY < <(compgen -W "on off" -- "$cur"); return ;;
         --gpu)       mapfile -t COMPREPLY < <(compgen -W "on off" -- "$cur"); return ;;
         --git)       mapfile -t COMPREPLY < <(compgen -W "protect ro off" -- "$cur"); return ;;
-        --install)   mapfile -t COMPREPLY < <(compgen -W "$agents" -- "$cur"); return ;;
+        --install)   mapfile -t COMPREPLY < <(compgen -W "$npm_agents" -- "$cur"); return ;;
         --ro | --bin) mapfile -t COMPREPLY < <(compgen -f -- "$cur"); return ;;
         --memory)    mapfile -t COMPREPLY < <(compgen -W "25% 50% 75% 4G 8G off" -- "$cur"); return ;;
         --tasks)     mapfile -t COMPREPLY < <(compgen -W "1024 4096 off" -- "$cur"); return ;;
         --allow-host | --host-port | --jail-port | --hide | --show) return ;;
     esac
     if [[ $cur == -* ]]; then
-        mapfile -t COMPREPLY < <(compgen -W "--net --allow-host --host-port --jail-port --git --ro --bin --hide --show
-            --no-hide --seccomp --wayland --no-wayland --blend --gpu --memory --tasks --shell --github-auth --list --check --install --force --dry-run --help --version" \
+        mapfile -t COMPREPLY < <(compgen -W "--net --allow-host --host-port --jail-port --git --github-auth --ro
+            --share-tmp --bin --seccomp --wayland --no-wayland --blend --agent-context --no-agent-context
+            --gpu --memory --tasks --hide --show --no-hide --shell --list --check --setup --install
+            --install-all --update --force --dry-run --print-seccomp --help --version" \
             -- "$cur")
     else
         mapfile -t COMPREPLY < <(compgen -W "$agents shell" -- "$cur")

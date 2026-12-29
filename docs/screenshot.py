@@ -86,6 +86,9 @@ def stage(root: Path) -> tuple[Path, Path, dict[str, str]]:
     stand_in(home / ".local/bin/claude")
     stand_in(home / ".opencode/bin/opencode")
     stand_in(home / ".local/bin/agy")
+    # With a config file, agent-jail doesn't ask its first-run questions.
+    (home / ".config/agent-jail").mkdir(parents=True)
+    (home / ".config/agent-jail/config").touch()
     env = {
         "HOME": str(home),
         "PATH": f"{home}/.local/bin:{home}/.opencode/bin:/usr/bin:/bin",

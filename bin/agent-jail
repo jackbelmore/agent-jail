@@ -13,7 +13,7 @@
 # shellcheck disable=SC2317,SC2329
 set -euo pipefail
 
-readonly VERSION=0.2.0
+readonly VERSION=0.3.0
 readonly DNS_ADDR=169.254.1.1     # address pasta answers DNS on, inside the jail
 readonly PROXY_PORT=3128          # the --allow-host forwarder, inside the jail
 readonly PROXY_SOCKET=/tmp/.agent-jail-proxy   # the proxy's socket, inside the jail
@@ -150,7 +150,10 @@ Options:
   --shell           start bash inside PROFILE's sandbox instead of the agent,
                     to see exactly what the agent would see
   --list            list the agents and whether they are installed
-  --check           check that everything agent-jail needs is installed
+  --check           check that everything agent-jail needs is installed; in a
+                    terminal, offer to fix what isn't (asks first)
+  --setup           ask the first-run questions again (clipboard and GPU) and
+                    save the answers; a config file you wrote is left alone
   --install NAME    install or update NAME's npm package for the jail; npm
                     and the package's install scripts run inside a jail too
   --install-all     update every agent agent-jail has installed to the latest
@@ -994,6 +997,22 @@ prepare_blender_config() {
     fi
 }
 
+# Set wl to the host's Wayland socket, or fail, leaving wl at the path tried.
+find_wayland() {
+    local rt=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} candidate
+    local -a matches=()
+    wl=${WAYLAND_DISPLAY:-wayland-0}
+    [[ $wl == /* ]] || wl=$rt/$wl
+    [[ -S $wl ]] && return 0
+    # Fall back only when the runtime directory identifies one compositor.
+    for candidate in "$rt"/wayland-*; do
+        [[ -S $candidate && ${candidate##*/} =~ ^wayland-[0-9]+$ ]] || continue
+        matches+=("$candidate")
+    done
+    ((${#matches[@]} == 1)) || return 1
+    wl=${matches[0]}
+}
+
 # Set run to the command that starts cmd in a jail on directory $1, with git
 # protection $2, from the profile variables above.
 build_jail() {
@@ -1127,27 +1146,14 @@ build_jail() {
     # socket in the runtime directory; X11 stays out of reach (its abstract
     # socket is in the host's network namespace).
     if ((wayland)); then
-        local rt=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} wl=${WAYLAND_DISPLAY:-wayland-0}
-        [[ $wl == /* ]] || wl=$rt/$wl
-        if [[ ! -S $wl ]]; then
-            # Fall back only when the runtime directory identifies one compositor.
-            local candidate
-            local -a matches=()
-            for candidate in "$rt"/wayland-*; do
-                [[ -S $candidate && ${candidate##*/} =~ ^wayland-[0-9]+$ ]] || continue
-                matches+=("$candidate")
-            done
-            if ((${#matches[@]} == 1)); then
-                wl=${matches[0]}
-            fi
-        fi
-        if [[ ! -S $wl ]]; then
+        local rt=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} wl
+        if ! find_wayland; then
             if ((gui)); then
                 die "$a_title needs a Wayland session: no socket at $wl"
             elif ((blend)); then
                 die "--blend needs a Wayland session: no socket at $wl"
             else
-                die "--wayland needs a Wayland session: no socket at $wl"
+                die "--wayland needs a Wayland session: no socket at $wl (to run without the clipboard, add --no-wayland)"
             fi
         fi
         b+=(--perms 0700 --dir "$rt" --ro-bind "$wl" "$rt/wayland-0")
@@ -1559,6 +1565,44 @@ describe_hidden() {
     fi
 }
 
+# One line saying what the jail allows, and the option that changes it. It reads
+# the final settings, so call it after the profile and .agent-jail have had
+# their say. The picker has already described the network.
+describe_status() {
+    local out n hosts
+    if ((wayland && gui)); then out="Clipboard: on"          # the app needs it
+    elif ((wayland)); then      out="Clipboard: on (--no-wayland)"
+    else                        out="Clipboard: off (--wayland)"
+    fi
+    if [[ $gpu == on && ! -e /dev/dri ]]; then out+=" · GPU: none found"
+    elif [[ $gpu == on ]]; then                out+=" · GPU: on (--gpu off)"
+    elif ((gpu_project)); then                 out+=" · GPU: off (set by .agent-jail)"
+    else                                       out+=" · GPU: off (--gpu on)"
+    fi
+    if ((!picked)); then
+        case $net in
+            isolated)
+                n="public only"
+                ((${#host_ports[@]} == 0)) || n+=", plus this computer's port ${host_ports[*]}"
+                ((${#jail_ports[@]} == 0)) || n+=", jail port ${jail_ports[*]} open to this computer" ;;
+            allowlist)
+                hosts=("${allow_hosts[@]%:443}")
+                case ${#hosts[@]} in
+                    0) n="no sites" ;;
+                    1) n="only ${hosts[0]}" ;;
+                    2) n="only ${hosts[0]} and ${hosts[1]}" ;;
+                    *) n="only ${#hosts[@]} sites" ;;
+                esac
+                if ((net_project)); then n+=" (set by .agent-jail)"; else n+=" (--allow-host)"; fi ;;
+            none)
+                if ((net_project)); then n="off (set by .agent-jail)"; else n="off (--net isolated)"; fi ;;
+            host) n="everything, home network included (--net isolated)" ;;
+        esac
+        out+=" · Internet: $n"
+    fi
+    echo "$out"
+}
+
 # Draw the whole picker with row $1 highlighted; menu_lines is its height.
 draw_menu() {
     local i
@@ -1661,6 +1705,109 @@ offer_install() {
     install_agent "$profile"
 }
 
+# --- first-run setup --------------------------------------------------------
+
+# Ask yes/no question $1; Enter, Ctrl-D and anything but yes mean no.
+ask() {
+    local answer=''
+    read -r -p "  $1 [y/N] " answer || echo >&2
+    [[ $answer == [yY]* ]]
+}
+
+# The config file for the given answers: --wayland (0 or 1) and --gpu (on or
+# off). A no is left as a comment, not turned off, so the ChatGPT app and
+# --blend still get what they need.
+config_text() {
+    local w='# ' g='# '
+    if (($1)); then w=''; fi
+    if [[ $2 == on ]]; then g=''; fi
+    cat <<EOF
+# agent-jail settings, one per line. A line starting with # is off.
+# Every setting: https://github.com/jackbelmore/agent-jail/blob/main/docs/GUIDE.md
+
+# Paste images and copy text. The agent can read your clipboard while it runs.
+${w}wayland
+
+# Use the GPU.
+${g}gpu = on
+EOF
+}
+
+# Whether the config file is just as setup wrote it, so it can be replaced.
+config_is_ours() {
+    local w g text
+    text=$(head -c 65536 -- "$user_config" | tr -d '\0')
+    for w in 0 1; do
+        for g in on off; do
+            [[ $text == "$(config_text "$w" "$g")" ]] && return 0
+        done
+    done
+    return 1
+}
+
+# Ask about the clipboard and the GPU, each only if this computer has it, and
+# save the answers. Sets new_wayland and new_gpu. Fails if there is nothing to
+# ask about.
+ask_setup() {
+    local wl can_paste=0 has_gpu=0
+    new_wayland=0 new_gpu=off
+    if find_wayland; then can_paste=1; fi
+    if [[ -e /dev/dri ]]; then has_gpu=1; fi
+    ((can_paste || has_gpu)) || return 1
+    colours 2
+    printf '\n  %sQuick setup%s  %spress Enter for no, the safer answer%s\n\n' \
+        "$bold" "$reset" "$dim" "$reset" >&2
+    if ((can_paste)); then
+        printf '  %sIf yes, the agent can read your clipboard while it runs, even a copied password.%s\n' \
+            "$dim" "$reset" >&2
+        if ask "Do you want to paste images and copy text?"; then new_wayland=1; fi
+    else
+        printf '  %sThe clipboard needs a Wayland desktop, and none was found, so it stays off.%s\n' \
+            "$dim" "$reset" >&2
+    fi
+    echo >&2
+    if ((has_gpu)); then
+        printf '  %sIf yes, the agent can use your graphics driver and see details of your hardware.%s\n' \
+            "$dim" "$reset" >&2
+        if ask "Does your project need the GPU (games, 3D, local AI)?"; then new_gpu=on; fi
+        echo >&2
+    fi
+    # Unless setup wrote it, an existing file is never replaced (set -C), even
+    # one that appeared while the questions were on screen.
+    if (
+        mkdir -p -- "${user_config%/*}" || exit 1
+        if [[ ! -f $user_config ]] || ! config_is_ours; then set -C; fi
+        config_text "$new_wayland" "$new_gpu" >"$user_config"
+    ) 2>/dev/null; then
+        printf '  Saved in %s. To change it: %s --setup\n\n' "$(tilde "$user_config")" "$prog" >&2
+    else
+        warn "couldn't save the answers in $(tilde "$user_config")"
+    fi
+}
+
+# --setup: ask again, but leave a config file the user has edited alone.
+run_setup() {
+    [[ -t 0 && -t 2 ]] || die "--setup asks questions, so it needs a terminal"
+    if [[ -e $user_config || -L $user_config ]] && ! { [[ -f $user_config ]] && config_is_ours; }; then
+        say "you have your own settings in $(tilde "$user_config"), so --setup won't change them."
+        say "for the clipboard, add the line: wayland"
+        say "for the GPU, add the line: gpu = on"
+        return 0
+    fi
+    ask_setup || say "nothing to set up: no Wayland desktop and no GPU were found"
+}
+
+# The first run in a terminal without a config file: ask once. The answers count
+# for this run too, below the command line.
+first_run() {
+    local new_wayland new_gpu
+    [[ -t 0 && -t 1 && -t 2 ]] || return 0
+    [[ ! -e $user_config && ! -L $user_config ]] || return 0
+    ask_setup || return 0
+    if ((new_wayland && !wayland_asked)); then wayland=1 wayland_asked=1; fi
+    if [[ $new_gpu == on ]] && ((!gpu_asked)); then gpu=on gpu_asked=1; fi
+}
+
 # --- checking the setup -----------------------------------------------------
 
 passed() { printf '  %s✓%s %s\n' "$green" "$reset" "$*"; }
@@ -1670,8 +1817,10 @@ noted()  { printf '  %s○ %s%s\n' "$dim" "$*" "$reset"; }
 # The command that installs the given tools (bwrap pasta nft node) here.
 install_command() {
     local id='' pkgs=() t
-    # shellcheck disable=SC1091
-    [[ -r /etc/os-release ]] && id=$(. /etc/os-release; echo " $ID ${ID_LIKE:-} ")
+    # In a shell of its own: os-release sets VERSION, which is read-only here.
+    # shellcheck disable=SC2016  # $ID is for the inner sh
+    [[ -r /etc/os-release ]] &&
+        id=$(/usr/bin/sh -c 'ID= ID_LIKE=; . /etc/os-release; echo " $ID $ID_LIKE "')
     for t; do
         case $t in
             bwrap) pkgs+=(bubblewrap) ;;
@@ -1688,10 +1837,26 @@ install_command() {
     esac
 }
 
+# In a terminal, offer to run the command $1, which --check has just printed.
+# Succeeds if it ran and worked. Each command is offered only once.
+offer_fix() {
+    local words
+    [[ $1 == "sudo "* && -t 0 && -t 1 && -t 2 && $offered != *"|$1|"* ]] || return 1
+    command -v sudo >/dev/null || return 1
+    offered+="|$1|"
+    ask "Run this command now?" || { echo; return 1; }
+    echo
+    read -ra words <<<"$1"
+    "${words[@]}" && return 0
+    printf '\n  %sThat command failed.%s\n\n' "$red" "$reset"
+    return 1
+}
+
 # Check everything agent-jail needs, end by starting a real jail, and say how
 # to get whatever is missing. Fails if a jail can't start.
+offered=''
 check_setup() {
-    local ok=1 can_jail=0 missing=() v npm_v dir out test_net=none
+    local ok=1 can_jail=0 apparmor=0 fix_cmd missing=() v npm_v dir out test_net=none
     local self
     self=$(readlink -f -- "${BASH_SOURCE[0]}")
     colours 1
@@ -1713,7 +1878,7 @@ check_setup() {
             failed "bubblewrap can't create a user namespace"
             if [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null) == 1 ]]
             then
-                printf '      AppArmor blocks them: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0\n'
+                apparmor=1
             fi
             ok=0
         fi
@@ -1789,7 +1954,19 @@ check_setup() {
 
     echo
     if ((${#missing[@]})); then
-        printf '  To install what is missing:\n\n      %s\n\n' "$(install_command "${missing[@]}")"
+        fix_cmd=$(install_command "${missing[@]}")
+        printf '  To install what is missing:\n\n      %s\n\n' "$fix_cmd"
+        if offer_fix "$fix_cmd"; then check_setup; return; fi
+    fi
+    if ((apparmor)); then
+        fix_cmd="sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0"
+        printf '  Ubuntu is blocking the jail. A security feature called AppArmor stops programs\n'
+        printf '  from making the private space (a "user namespace") the jail runs in.\n\n'
+        printf '  This command lifts the block until you restart your computer:\n\n'
+        printf '      %s\n\n' "$fix_cmd"
+        printf '  It lifts it for every program, not just agent-jail, so your system is a little\n'
+        printf '  less protected. To undo it sooner, run it again with =1 at the end.\n\n'
+        if offer_fix "$fix_cmd"; then check_setup; return; fi
     fi
     if ((ok && on_path)); then
         printf '  %sReady.%s Run %sagent-jail%s in a project folder.\n\n' "$green" "$reset" "$bold" "$reset"
@@ -1869,6 +2046,7 @@ apply_project_config() {
             net)
                 [[ $value != allowlist && -n $(net_rank "$value") ]] ||
                     die "$where: net must be isolated, none or host"
+                [[ $value != none ]] || net_project=1
                 if (($(net_rank "$value") > $(net_rank "$net"))); then
                     net=$value applied+=("net $value")
                 elif [[ $value != "$net" ]]; then
@@ -1890,6 +2068,7 @@ apply_project_config() {
                 fi ;;
             gpu)
                 case $value in on|off) ;; *) die "$where: gpu must be on or off" ;; esac
+                [[ $value != off ]] || gpu_project=1
                 # Unasked, the GPU may still come on later, for a desktop app.
                 if [[ $value == off ]] && { [[ $gpu == on ]] || ((!gpu_asked)); }; then
                     gpu=off gpu_asked=1 applied+=("gpu off")
@@ -1920,6 +2099,7 @@ apply_project_config() {
     # A list of hosts narrows any network but none: to the project's list, or
     # to the hosts on both lists.
     if ((${#hosts[@]})) && [[ $net != none ]]; then
+        net_project=1
         if [[ $net == allowlist ]]; then
             for h in "${allow_hosts[@]}"; do ours[$h]=1; done
             allow_hosts=()
@@ -2001,9 +2181,11 @@ if [[ -e $user_config ]]; then
     set -- "${config_args[@]}" "$@"
 fi
 
-net=isolated git_mode=protect github_auth=0 force=0 dry_run=0 inspect=0 list=0 check=0 install='' install_all=0
+net=isolated git_mode=protect github_auth=0 force=0 dry_run=0 inspect=0 list=0 check=0 setup=0 install='' install_all=0
 host_ports=() jail_ports=() allow_hosts=() extra_ro=() extra_bins=() hide_default=1 hide_patterns=() show_patterns=()
 memory=$MEMORY_DEFAULT tasks=$TASKS_DEFAULT limits_asked=0 seccomp=on gpu=off gpu_asked=0 wayland=0 wayland_asked=0 blend=0 agent_context=1 share_tmp=0
+# Set when the project's .agent-jail decides, and when the picker was shown.
+gpu_project=0 net_project=0 picked=0
 while (($#)); do
     case $1 in
         --net)        net=${2:?--net needs a mode}; shift 2 ;;
@@ -2050,6 +2232,7 @@ while (($#)); do
         --update)      install_all=1; shift ;;
         --list)       list=1; shift ;;
         --check)      check=1; shift ;;
+        --setup)      setup=1; shift ;;
         --force)      force=1; shift ;;
         --shell)      inspect=1; shift ;;
         --dry-run)    dry_run=1; shift ;;
@@ -2065,7 +2248,7 @@ case $net in isolated|none|host) ;; *) die "--net must be isolated, none or host
 case $git_mode in protect|ro|off) ;; *) die "--git must be protect, ro or off" ;; esac
 case $seccomp in on|off) ;; *) die "--seccomp must be on or off" ;; esac
 case $gpu in on|off) ;; *) die "--gpu must be on or off" ;; esac
-if ((github_auth == 2)) && { [[ -n $install ]] || ((install_all || check || list)); }; then
+if ((github_auth == 2)) && { [[ -n $install ]] || ((install_all || check || setup || list)); }; then
     github_auth=0
 fi
 if ((github_auth)) && [[ -z ${GH_TOKEN:-} && -x /usr/bin/gh ]]; then
@@ -2078,7 +2261,7 @@ if ((github_auth == 2)) && [[ -z ${GH_TOKEN:-} || ! -x /usr/bin/gh ]]; then
     github_auth=0
 fi
 if ((github_auth)); then
-    if [[ -n $install ]] || ((install_all || check || list)); then
+    if [[ -n $install ]] || ((install_all || check || setup || list)); then
         die "--github-auth is for a shell, claude or codex run"
     fi
     [[ -n ${GH_TOKEN:-} ]] || die "--github-auth needs GH_TOKEN in the host environment or a gh login"
@@ -2112,6 +2295,11 @@ work=$(pwd -P)
 
 if ((check)); then
     check_setup
+    exit
+fi
+
+if ((setup)); then
+    run_setup
     exit
 fi
 
@@ -2167,6 +2355,7 @@ if [[ -n $reason ]]; then
 fi
 case $state_base/ in "$work"/*) die "the agent-jail state directory is inside $work" ;; esac
 case $work/ in "$state_base"/*) die "refusing to run inside the agent-jail state directory" ;; esac
+((dry_run)) || first_run
 apply_project_config
 setup_limits
 setup_seccomp
@@ -2176,6 +2365,7 @@ if (($#)); then
 elif [[ -t 0 && -t 2 ]]; then
     find_secrets "$work"
     pick_agent
+    picked=1
 else
     usage >&2
     exit 2
@@ -2226,6 +2416,7 @@ find_secrets "$work"
 autorun_before=$(find_autorun "$work")
 build_jail "$work" "$git_mode"
 [[ $net == host ]] && warn "--net host: the agent can reach every localhost service and the X11 server"
+((dry_run)) || say "$(describe_status)"
 
 status=0
 run_jail || status=$?

@@ -72,6 +72,10 @@ A project's `.agent-jail` file can only make the jail stricter. Anything that
 would loosen it is ignored with a warning. If the file is a symlink or can't be
 read, the jail won't start.
 
+Your own config file isn't in the jail, so the agent can't change it. The first-run
+questions can turn on the clipboard and the GPU in it, but only if you answer yes.
+The line at the start of each run shows what is on.
+
 ## What is not protected
 
 Read this before you trust the jail with anything important.

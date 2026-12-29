@@ -26,34 +26,37 @@
 
 ## Quick start
 
-**1. Install what it needs**
+**1. Install it**
 
 ```sh
-sudo dnf install bubblewrap passt nftables npm          # Fedora
-sudo apt install bubblewrap passt nftables nodejs npm   # Debian, Ubuntu
-```
-
-**2. Install agent-jail**
-
-```sh
-git clone https://github.com/jackbelmore/agent-jail
+curl -fL https://github.com/jackbelmore/agent-jail/releases/latest/download/agent-jail.tar.gz | tar xz
 cd agent-jail && ./install.sh
 ```
 
-The installer checks your setup and tells you if anything is missing. If something fails, see [requirements](docs/GUIDE.md#requirements).
+The installer checks your setup. If a package is missing, it shows the command that installs it and asks before running it.
 
-**3. Run it in a project**
+**2. Run it in a project**
 
 ```sh
 cd ~/Projects/my-app
 agent-jail
 ```
 
-Pick an agent from the list. If it's an npm agent you don't have yet, agent-jail offers to install it, inside a jail of its own.
+The first time, it asks if you want the clipboard and the GPU. Press Enter for no, the safer answer. You can change this later with `agent-jail --setup`.
+
+Then pick an agent from the list. If it's an npm agent you don't have yet, agent-jail offers to install it, inside a jail of its own.
 
 <p align="center">
   <img src="docs/picker.svg" alt="The agent-jail picker: nine coding agents, whether each is installed, and an offer to install Codex inside the jail">
 </p>
+
+Each run starts with a line that shows what is on, what is off, and the option that changes it:
+
+```console
+agent-jail: Clipboard: off (--wayland) · GPU: off (--gpu on) · Internet: public only
+```
+
+**Stuck?** See [Something isn't working](docs/TROUBLESHOOTING.md).
 
 ## Supported agents
 
@@ -84,6 +87,7 @@ Antigravity and ChatGPT have to be installed first, from Google and OpenAI. See 
 | Look around inside the jail | `agent-jail shell` |
 | Run something with no internet | `agent-jail --net none shell` |
 | Check my setup | `agent-jail --check` |
+| Change my clipboard and GPU answers | `agent-jail --setup` |
 | Update my agents | `agent-jail --update` |
 
 To make an option permanent, put it in `~/.config/agent-jail/config`:
@@ -119,15 +123,19 @@ See [alternatives](docs/ALTERNATIVES.md) for Docker Sandboxes, Anthropic's `sand
 
 ## Update or remove
 
+To update agent-jail, run the two install commands again.
+
+To remove it, run this in the `agent-jail` folder you downloaded:
+
 ```sh
-git pull && ./install.sh     # update agent-jail
-./install.sh --uninstall     # remove it
+./install.sh --uninstall
 ```
 
-Removing it keeps your agents and logins in `~/.local/share/agent-jail`. Delete that folder to remove them too.
+This keeps your agents and logins in `~/.local/share/agent-jail`, and your settings in `~/.config/agent-jail`. Delete those folders to remove them too.
 
 ## Learn more
 
+- [Something isn't working](docs/TROUBLESHOOTING.md): common problems and fixes
 - [Guide](docs/GUIDE.md): every option, notes for each agent, and how it works
 - [Threat model](docs/THREAT_MODEL.md): what is and isn't protected
 - [Alternatives](docs/ALTERNATIVES.md): how other tools compare

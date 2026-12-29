@@ -25,6 +25,7 @@ complete -c agent-jail -n $before -l jail-port -x -d 'Forward host 127.0.0.1:POR
 complete -c agent-jail -n $before -l git -x -a 'protect ro off' -d 'Git protection'
 complete -c agent-jail -n $before -l github-auth -d 'Pass GH_TOKEN for GitHub HTTPS Git access in shell or codex'
 complete -c agent-jail -n $before -l ro -r -F -d 'Also expose a path read-only'
+complete -c agent-jail -n $before -l share-tmp -d "Share the host's /tmp (weakens the jail)"
 complete -c agent-jail -n $before -l bin -r -F -d 'Expose an executable read-only on PATH'
 complete -c agent-jail -n $before -l hide -x -d 'Also hide project files named like this'
 complete -c agent-jail -n $before -l show -x -d "Don't hide files named like this"
@@ -33,15 +34,21 @@ complete -c agent-jail -n $before -l seccomp -x -a 'on off' -d 'The seccomp filt
 complete -c agent-jail -n $before -l wayland -d 'Expose the Wayland socket (e.g. for clipboard paste)'
 complete -c agent-jail -n $before -l no-wayland -d "Don't expose the Wayland socket"
 complete -c agent-jail -n $before -l blend -d 'Start Blender inside the jail with MCP on localhost:9876'
+complete -c agent-jail -n $before -l agent-context -d "Tell the agent it's in a jail (default)"
+complete -c agent-jail -n $before -l no-agent-context -d "Don't tell the agent it's in a jail"
 complete -c agent-jail -n $before -l gpu -x -a 'on off' -d 'GPU access (default off, except chatgpt and --blend)'
 complete -c agent-jail -n $before -l memory -x -a '25% 50% 75% 4G 8G off' -d 'Memory limit'
 complete -c agent-jail -n $before -l tasks -x -a '1024 4096 off' -d 'Process and thread limit'
 complete -c agent-jail -n $before -l shell -d "Start bash with the agent's view"
 complete -c agent-jail -n $before -l list -d 'List the agents'
 complete -c agent-jail -n $before -l check -d 'Check that everything needed is installed'
+complete -c agent-jail -n $before -l setup -d 'Ask the first-run questions again'
 complete -c agent-jail -n $before -l install -x -a 'claude codex qwen opencode continue crush copilot' \
     -d 'Install or update an agent'
+complete -c agent-jail -n $before -l update -d 'Update the installed agents'
+complete -c agent-jail -n $before -l install-all -d 'Same as --update'
 complete -c agent-jail -n $before -l force -d 'Run in a directory that is normally refused'
 complete -c agent-jail -n $before -l dry-run -d 'Print the sandbox command'
+complete -c agent-jail -n $before -l print-seccomp -d 'Print the seccomp filter'
 complete -c agent-jail -n $before -s h -l help -d 'Show help'
 complete -c agent-jail -n $before -l version -d 'Print the version'

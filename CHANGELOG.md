@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-29)
 
 ### Changed
 
@@ -8,9 +8,20 @@
   them on with `--gpu on` and `--wayland`, or `gpu = on` and `wayland` in your config
   file. Installs never get either.
 - **`--update` downloads only new versions.** `--install NAME` always downloads.
-- **The docs are shorter and simpler.**
+- **The docs are shorter and simpler,** with a new page for when
+  [something isn't working](docs/TROUBLESHOOTING.md).
+- **`--check` and `./install.sh` offer to install missing packages.** They show the
+  command and ask first. On Ubuntu 24.04 they also explain the AppArmor block and offer
+  to lift it.
 
 ### Added
+
+**Getting started**
+- The first run asks if you want the clipboard and the GPU, and saves your answers.
+  `--setup` asks again.
+- A line at the start of each run shows what is on, what is off, and the option that
+  changes it.
+- Tab completion knows every option.
 
 **Agents**
 - ChatGPT desktop app (`chatgpt`), Antigravity CLI (`agy`), Crush (`crush`) and
@@ -48,6 +59,8 @@
 - Git hooks and config were writable if the project folder was named `venv`,
   `target` or `node_modules`.
 - A jail close to its memory limit could freeze.
+- `--check` didn't recognise your distribution, so it couldn't show the full command that
+  installs missing packages.
 - Codex could stop with "Background server has incompatible feature settings".
 
 ## 0.2.0 (2026-10-22)

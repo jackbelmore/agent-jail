@@ -2,9 +2,12 @@
 
 New here? Start with the [README](../README.md). This page has the details.
 
+Stuck? See [Something isn't working](TROUBLESHOOTING.md).
+
 **Using it**
 - [Requirements](#requirements)
 - [Supported agents](#supported-agents)
+- [The first run](#the-first-run)
 - [Installing and updating agents](#installing-and-updating-agents)
 - [All options](#all-options)
 - [Config files](#config-files)
@@ -39,7 +42,8 @@ sudo dnf install bubblewrap passt nftables npm          # Fedora
 sudo apt install bubblewrap passt nftables nodejs npm   # Debian, Ubuntu
 ```
 
-Check your setup at any time with `agent-jail --check`.
+`./install.sh` offers to install what is missing. So does `agent-jail --check`, which
+you can run at any time. Both show the command and ask first.
 
 > [!TIP]
 > **Permission error on Ubuntu 24.04?** Ubuntu blocks the feature that bubblewrap
@@ -49,6 +53,9 @@ Check your setup at any time with `agent-jail --check`.
 > ```sh
 > sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
 > ```
+>
+> `agent-jail --check` offers to run it for you.
+> [How to keep it after a restart](TROUBLESHOOTING.md#permission-error-on-ubuntu).
 
 Memory and process limits also need a systemd user session, which most desktops
 have. Without one, the jail still runs, but has no limits.
@@ -140,6 +147,30 @@ Log in once, inside the jail. Logins, settings and sessions are kept in
 - The model runs in Ollama on your computer. The jail can reach only that port
   (11434).
 
+## The first run
+
+The first time you run agent-jail in a terminal, it asks up to two questions:
+
+| Question | If you say yes |
+|---|---|
+| Do you want to paste images and copy text? | The agent can read your clipboard while it runs |
+| Does your project need the GPU? | The agent can use your graphics driver |
+
+- Press Enter for no, the safer answer.
+- It asks only about what your computer has. The clipboard question needs a Wayland
+  desktop.
+- Your answers are saved in `~/.config/agent-jail/config`, and it doesn't ask again.
+- To answer again, run `agent-jail --setup`.
+- If you already have a config file, it doesn't ask. `--setup` won't change a file you
+  have edited. It tells you which lines to add.
+
+Each run then starts with a line that shows what is on, what is off, and the option
+that changes it:
+
+```console
+agent-jail: Clipboard: off (--wayland) · GPU: off (--gpu on) · Internet: public only
+```
+
 ## Installing and updating agents
 
 | I want to... | Command |
@@ -222,7 +253,8 @@ Both are off by default, except for `chatgpt` and `--blend`.
 | Option | What it does |
 |---|---|
 | `--list` | List the agents |
-| `--check` | Check your setup |
+| `--check` | Check your setup, and offer to fix it |
+| `--setup` | Ask the [first-run questions](#the-first-run) again |
 | `--install NAME` | Install or reinstall an agent |
 | `--update` | Update installed agents (same as `--install-all`) |
 | `--shell` | Open bash in the agent's jail instead of the agent |
@@ -535,6 +567,18 @@ system call filter and more. GitHub runs them on every push to `main` and every
 pull request.
 
 [screenshot.py](screenshot.py) makes the terminal pictures from real runs.
+
+**Making a release:** set `VERSION` in `bin/agent-jail`, date the changelog section,
+write `docs/releases/vX.Y.Z.md` and push. Then, with that version:
+
+```sh
+git tag vX.Y.Z && git push origin vX.Y.Z
+git archive --prefix=agent-jail/ -o agent-jail.tar.gz vX.Y.Z
+gh release create vX.Y.Z agent-jail.tar.gz --title vX.Y.Z --notes-file docs/releases/vX.Y.Z.md
+```
+
+The README's install command downloads `agent-jail.tar.gz` from the newest release, so
+keep that name.
 
 **Adding an agent** takes one line in `AGENTS` and a short function. See
 `profile_qwen` in [bin/agent-jail](../bin/agent-jail).
