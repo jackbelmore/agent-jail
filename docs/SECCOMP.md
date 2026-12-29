@@ -1,5 +1,11 @@
 # The seccomp filter
 
+**In short:** the jail blocks requests to the Linux kernel that a coding agent
+doesn't need and that could help it escape. It's on by default, and you don't need
+to set anything up. Use `--seccomp off` if you need a debugger.
+
+This page is for readers who want the technical design.
+
 bubblewrap can load a seccomp filter (`bwrap --seccomp FD`) that the kernel
 checks on every system call the jailed process makes. This is the design of the
 one `agent-jail` loads, and why it is built the way it is.

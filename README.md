@@ -9,36 +9,47 @@
   <img src="https://img.shields.io/badge/licence-MIT-a78bfa" alt="Licence: MIT">
 </p>
 
-**agent-jail** sandboxes AI coding agents on Linux so they can't touch your personal files, SSH keys, passwords, or local network. Inside the jail, an agent only sees the project folder you started it in, even if it gets prompt-injected or runs in "auto" or "yolo" mode.
+**agent-jail runs AI coding agents in a locked box on Linux.** The agent can work on the project folder you start it in. It can't see your SSH keys, passwords, other projects or home network, even if a malicious web page tricks it or you run it in "yolo" mode.
 
-## What it keeps out
+## What it protects
 
-- **Your personal files:** SSH keys, saved passwords, browser profiles, and other projects aren't in the jail at all.
-- **Secrets in your project:** `.env` files, private keys, and similar files are hidden so the agent can't read them.
-- **Your local network:** the agent can reach the public internet, but not your router, local devices, or apps running on your computer.
-- **Traps for later:** git hooks, git config, and your real agent settings can't be changed, and you're warned if it edits project configs that run commands on your machine.
-- **Shell keys & runaway processes:** API keys in your shell stay outside by default, a process limit stops fork bombs, and `--memory` can cap RAM.
+| | Inside the jail |
+|---|---|
+| 🔑 **Your personal files** | SSH keys, saved passwords, browser profiles and other projects aren't there at all |
+| 🙈 **Secrets in the project** | `.env` files and private keys can't be opened |
+| 🏠 **Your network** | The public internet works. Your router, other devices and apps on your computer don't |
+| 🪤 **Git hooks and config** | Read-only, so the agent can't leave code that runs the next time you use git |
+| 🖥️ **Your desktop** | No access to your screen, clipboard or GPU unless you allow it |
+
+> [!IMPORTANT]
+> It can't stop everything. Read [what it doesn't stop](#what-it-doesnt-stop) first.
 
 ## Quick start
 
-Needs Linux plus `bubblewrap`, `passt`, `nftables`, and Node.js/npm (see [Ubuntu 24.04 & full requirements](docs/GUIDE.md#requirements) if anything fails):
+**1. Install what it needs**
 
 ```sh
 sudo dnf install bubblewrap passt nftables npm          # Fedora
 sudo apt install bubblewrap passt nftables nodejs npm   # Debian, Ubuntu
 ```
 
-Clone, install, and run it in any project:
+**2. Install agent-jail**
 
 ```sh
 git clone https://github.com/jackbelmore/agent-jail
 cd agent-jail && ./install.sh
+```
 
+The installer checks your setup and tells you if anything is missing. If something fails, see [requirements](docs/GUIDE.md#requirements).
+
+**3. Run it in a project**
+
+```sh
 cd ~/Projects/my-app
 agent-jail
 ```
 
-`./install.sh` checks your setup and flags anything missing (`git pull && ./install.sh` updates; `./install.sh --uninstall` removes it). Running `agent-jail` with no args opens the picker, and if an npm-based agent isn't installed yet, it installs it inside its own jail:
+Pick an agent from the list. If it's an npm agent you don't have yet, agent-jail offers to install it, inside a jail of its own.
 
 <p align="center">
   <img src="docs/picker.svg" alt="The agent-jail picker: nine coding agents, whether each is installed, and an offer to install Codex inside the jail">
@@ -46,60 +57,82 @@ agent-jail
 
 ## Supported agents
 
-| Agent | Start it with | Log in the first time |
+| Agent | Start it | First login |
 |---|---|---|
 | Claude Code | `agent-jail claude` | Type `/login`, open the link, paste the code back |
-| Codex | `agent-jail codex` | `agent-jail codex login --device-auth`, then enter the code shown on the web page |
-| Antigravity CLI | `agent-jail agy` | Choose "Google OAuth", open the link, paste the code back. Install first with [Google's installer](https://antigravity.google/docs/getting-started?tab=cli) |
+| Codex | `agent-jail codex` | Run `agent-jail codex login --device-auth` |
+| Antigravity CLI | `agent-jail agy` | Choose "Google OAuth", open the link, paste the code back |
 | Qwen Code | `agent-jail qwen` | Inside the app |
-| OpenCode | `agent-jail opencode` | `agent-jail opencode auth login` |
-| Continue | `agent-jail continue` | Uses your `~/.continue/config.yaml` (read-only) |
-| Crush | `agent-jail crush` | `agent-jail crush login` |
-| GitHub Copilot CLI | `agent-jail copilot` | `agent-jail copilot login --device-code` |
-| ChatGPT desktop app | `agent-jail chatgpt` | In its own window; needs Wayland and OpenAI's app installed first ([notes](docs/GUIDE.md#supported-agents)) |
+| OpenCode | `agent-jail opencode` | Run `agent-jail opencode auth login` |
+| Continue | `agent-jail continue` | Uses your `~/.continue/config.yaml` |
+| Crush | `agent-jail crush` | Run `agent-jail crush login` |
+| GitHub Copilot CLI | `agent-jail copilot` | Run `agent-jail copilot login --device-code` |
+| ChatGPT desktop app | `agent-jail chatgpt` | In its own window |
 
-> [!NOTE]
-> Agents log in **once, inside the jail** (`~/.local/share/agent-jail/<agent>/`), separate from your normal setup. Browser logins that redirect to `localhost` can't reach back into the jail, which is why the table uses device-code or paste-back flows. More per-agent details in [docs/GUIDE.md](docs/GUIDE.md#supported-agents).
+You log in once, inside the jail. That login is separate from your normal one.
 
-## Handy options
+Antigravity and ChatGPT have to be installed first, from Google and OpenAI. See the [notes for each agent](docs/GUIDE.md#supported-agents).
 
-```sh
-agent-jail codex                                   # jump straight into Codex
-agent-jail --net none claude                       # no internet at all
-agent-jail --allow-host api.anthropic.com claude   # HTTPS to listed hosts only
-agent-jail --host-port 11434 opencode              # let it talk to local Ollama
-agent-jail --shell codex                           # poke around in bash (or `agent-jail shell`)
-agent-jail --check                                 # check your setup
+## Common options
+
+| I want to... | Command |
+|---|---|
+| Allow only certain sites | `agent-jail --allow-host api.anthropic.com claude` |
+| Let it use Ollama on my computer | `agent-jail --host-port 11434 opencode` |
+| Paste images and copy text | `agent-jail --wayland codex` |
+| Use the GPU | `agent-jail --gpu on codex` |
+| Look around inside the jail | `agent-jail shell` |
+| Run something with no internet | `agent-jail --net none shell` |
+| Check my setup | `agent-jail --check` |
+| Update my agents | `agent-jail --update` |
+
+To make an option permanent, put it in `~/.config/agent-jail/config`:
+
+```ini
+wayland
+gpu = on
 ```
 
-Drop default flags into `~/.config/agent-jail/config`. Projects can also have an `.agent-jail` file, which can only make the jail stricter. Full flag list in [docs/GUIDE.md](docs/GUIDE.md#usage).
+See [all options](docs/GUIDE.md#all-options) and [config files](docs/GUIDE.md#config-files).
 
 ## What it doesn't stop
 
-- **Code the agent writes:** anything in the project runs with your full access when *you* run it later, so `git commit` before starting and check `git diff` first.
-- **Uploading project files:** the agent can still send anything in the project folder out to the public internet unless you lock down egress with `--allow-host` or `--net none`.
-- **Breaking the project folder:** it can delete or mess up files in the current directory, and an agent's jail state is shared across projects (set `AGENT_JAIL_HOME` for untrusted repos).
-- **Kernel bugs:** this is a sandbox, not a VM, so it shares your Linux kernel. Check the full [threat model](docs/THREAT_MODEL.md) before trusting it with anything sensitive.
+- **Bad code in your project.** Code the agent writes has full access to your computer when *you* run it outside the jail. Check `git diff` first.
+- **Sending your project somewhere.** The agent can upload anything it can read. Limit this with `--allow-host` or `--net none`.
+- **Damage inside the project.** It can change or delete your files there. Commit your work before you start.
+- **Linux kernel bugs.** This is a sandbox, not a virtual machine.
 
-## Why not just...?
+The [threat model](docs/THREAT_MODEL.md) has the full list.
 
-| | Agent's own settings | Docker container | Virtual machine | **agent-jail** |
+## How it compares
+
+| | Agent's own settings | Docker | Virtual machine | **agent-jail** |
 |---|:-:|:-:|:-:|:-:|
-| Keeps SSH keys, passwords & other projects out | ⚠️ varies | ✅ with careful mounts | ✅ | ✅ |
-| Blocks your LAN & local services | ⚠️ on/off only | ❌ reachable by default | ⚠️ depends on setup | ✅ |
-| Protects `.git/hooks` & `.git/config` | ⚠️ varies | ❌ `.git` is writable | ❌ if folder is shared | ✅ |
-| Holds up under prompt injection / "auto" mode | ⚠️ partly | ✅ | ✅ | ✅ |
-| Isolates Linux kernel bugs | ❌ | ❌ | ✅ | ❌ |
-| Setup | Per-agent config | Image, mounts & logins | Full guest OS | One command |
+| Keeps your keys and other projects out | ⚠️ varies | ✅ with careful mounts | ✅ | ✅ |
+| Blocks your home network and local apps | ⚠️ on/off only | ❌ | ⚠️ depends on setup | ✅ |
+| Protects git hooks and config | ⚠️ varies | ❌ | ❌ if the folder is shared | ✅ |
+| Holds up if the agent is tricked | ⚠️ partly | ✅ | ✅ | ✅ |
+| Protects against kernel bugs | ❌ | ❌ | ✅ | ❌ |
+| Setup | Per agent | Image and mounts | Full guest OS | One command |
 
-See [docs/ALTERNATIVES.md](docs/ALTERNATIVES.md) for how it stacks up against Docker Sandboxes, Anthropic's `sandbox-runtime`, and `ai-jail`.
+See [alternatives](docs/ALTERNATIVES.md) for Docker Sandboxes, Anthropic's `sandbox-runtime` and `ai-jail`.
+
+## Update or remove
+
+```sh
+git pull && ./install.sh     # update agent-jail
+./install.sh --uninstall     # remove it
+```
+
+Removing it keeps your agents and logins in `~/.local/share/agent-jail`. Delete that folder to remove them too.
 
 ## Learn more
 
-- [Full guide](docs/GUIDE.md): every flag, per-agent quirks, architecture diagrams, and how it was built with Claude Code
-- [Threat model](docs/THREAT_MODEL.md): what's protected and what isn't
-- [Alternatives](docs/ALTERNATIVES.md): how it compares to other AI agent sandboxes
-- Deep dives: [seccomp filter](docs/SECCOMP.md) and [`--allow-host`](docs/ALLOW_HOST.md)
+- [Guide](docs/GUIDE.md): every option, notes for each agent, and how it works
+- [Threat model](docs/THREAT_MODEL.md): what is and isn't protected
+- [Alternatives](docs/ALTERNATIVES.md): how other tools compare
+- For the curious: [the seccomp filter](docs/SECCOMP.md) and [`--allow-host`](docs/ALLOW_HOST.md)
+- [Report a security problem](SECURITY.md)
 
 ## Licence
 

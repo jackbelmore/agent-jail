@@ -1,15 +1,23 @@
-# Security policy
+# Reporting a security problem
 
-`agent-jail` is a security boundary, so escapes are bugs I want to hear about.
+If something can escape the jail, I want to know.
 
-**Reporting:** please use GitHub's private vulnerability reporting
-(Security → "Report a vulnerability") rather than a public issue. Include the
-profile and options, your distribution, kernel, bubblewrap and pasta versions,
-and the steps that reach something the jail should hide.
+**Please report it privately:** open the
+[Security tab](https://github.com/jackbelmore/agent-jail/security) and choose
+**Report a vulnerability**. Please don't open a public issue.
 
-**In scope:** anything listed under "What is protected" in
-[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) that a process inside the jail can
-read, write or connect to.
+## What to include
 
-**Out of scope:** the items under "What is not protected" in the same file, and
-anything that needs `--net host`, `--git off`, `--force` or extra `--ro` paths.
+- the command you ran, with its options
+- your Linux distribution and kernel version
+- your bubblewrap and pasta versions
+- the steps that reach something the jail should block
+
+## What counts
+
+**Yes:** a process in the jail can read, write or connect to something listed
+under [What is protected](docs/THREAT_MODEL.md#what-is-protected).
+
+**No:** anything under
+[What is not protected](docs/THREAT_MODEL.md#what-is-not-protected), or that only
+works with `--net host`, `--git off`, `--force` or extra `--ro` paths.

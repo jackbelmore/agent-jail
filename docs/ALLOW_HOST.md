@@ -8,7 +8,11 @@ internet. `--allow-host` narrows the network to the names you list:
 $ agent-jail --allow-host api.anthropic.com --allow-host '*.github.com' claude
 ```
 
-This is the design.
+**In short:** the jail gets no network of its own. Everything goes through a small
+proxy on your computer that lets through only the names you listed.
+
+This page explains the design. To just use it, see
+[the guide](GUIDE.md#limit-which-sites-it-can-reach).
 
 ## How it works
 
