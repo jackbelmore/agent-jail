@@ -143,13 +143,20 @@ def test_changelog_has_this_version():
 
 # --- offering to fix the setup ------------------------------------------------
 
+def stand_in_npm(jail) -> None:
+    """Something for --check to find: a missing npm would be offered as well."""
+    (jail.bin / "npm").write_text("#!/bin/sh\necho 10.0.0\n")
+    (jail.bin / "npm").chmod(0o755)
+
+
 def without_bwrap(jail) -> Path:
     """Leave bwrap off PATH, with a stand-in sudo that logs its command and
     "installs" bwrap. Returns the log."""
+    stand_in_npm(jail)
     tools = jail.home.parent / "tools"
     tools.mkdir()
     for exe in Path("/usr/bin").iterdir():
-        if exe.name not in ("bwrap", "sudo"):
+        if exe.name not in ("bwrap", "sudo", "npm"):
             (tools / exe.name).symlink_to(exe)
     log = jail.home / "sudo.log"
     sudo = tools / "sudo"
@@ -192,9 +199,11 @@ def test_install_changes_nothing_unless_told_to(jail):
     assert r.returncode != 0 and not log.exists()
 
 
+@needs_node
 def test_check_explains_the_ubuntu_block_and_asks_before_lifting_it(jail, tmp_path):
     # Stand-ins: a kernel setting file, a bwrap that obeys it, and a sudo that
     # logs its command and changes it.
+    stand_in_npm(jail)
     setting, log = tmp_path / "restrict", tmp_path / "sudo.log"
     setting.write_text("1\n")
     script = tmp_path / "agent-jail"

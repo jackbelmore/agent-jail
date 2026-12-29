@@ -6,6 +6,7 @@ import pty
 import re
 import select
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -928,6 +929,8 @@ def pty_run(jail, keys, *args, term="xterm-256color", first_run=False, script=JA
             out += data
         elif keys:
             os.write(fd, keys.pop(0).encode())
+    else:  # still running, perhaps at a question nobody answers: don't wait forever
+        os.kill(pid, signal.SIGKILL)
     _, status = os.waitpid(pid, 0)
     return os.waitstatus_to_exitcode(status), out.decode(errors="replace")
 
